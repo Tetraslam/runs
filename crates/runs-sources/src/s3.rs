@@ -31,30 +31,41 @@ impl S3Source {
 
         let mut ak = access_key_env
             .as_deref()
-            .and_then(|k| std::env::var(k).ok());
+            .and_then(|k| std::env::var(k).ok())
+            .or_else(|| std::env::var("AWS_ACCESS_KEY_ID").ok());
         let mut sk = secret_key_env
             .as_deref()
-            .and_then(|k| std::env::var(k).ok());
+            .and_then(|k| std::env::var(k).ok())
+            .or_else(|| std::env::var("AWS_SECRET_ACCESS_KEY").ok());
+        let mut token = std::env::var("AWS_SESSION_TOKEN").ok();
         let mut resolved_endpoint = endpoint.clone();
 
-        // Auto-load saved Tigris CLI credentials (~/.tigris/config.json) when targeting Tigris
-        // and explicit env vars were not provided.
+        // Auto-load saved Tigris CLI credentials (~/.tigris/config.json) when targeting Tigris,
+        // or AWS CLI v2 session credentials (`aws configure export-credentials`, e.g. `aws login`/SSO)
+        // when targeting AWS S3 and explicit env vars were not provided.
         let is_tigris = endpoint
             .as_deref()
             .is_some_and(|e| e.contains("t3.storage.dev") || e.contains("tigris"));
-        if is_tigris
+        if is_tigris && (ak.is_none() || sk.is_none()) {
+            if let Some((t_ak, t_sk, t_ep)) = load_tigris_credentials() {
+                if ak.is_none() {
+                    ak = Some(t_ak);
+                }
+                if sk.is_none() {
+                    sk = Some(t_sk);
+                }
+                if resolved_endpoint.is_none() {
+                    resolved_endpoint = t_ep;
+                }
+            }
+        } else if !is_tigris
+            && resolved_endpoint.is_none()
             && (ak.is_none() || sk.is_none())
-            && let Some((t_ak, t_sk, t_ep)) = load_tigris_credentials()
+            && let Some((a_ak, a_sk, a_tok)) = load_aws_cli_credentials()
         {
-            if ak.is_none() {
-                ak = Some(t_ak);
-            }
-            if sk.is_none() {
-                sk = Some(t_sk);
-            }
-            if resolved_endpoint.is_none() {
-                resolved_endpoint = t_ep;
-            }
+            ak = Some(a_ak);
+            sk = Some(a_sk);
+            token = a_tok;
         }
 
         if let Some(ep) = &resolved_endpoint {
@@ -74,6 +85,9 @@ impl S3Source {
         }
         if let Some(val) = sk {
             builder = builder.with_secret_access_key(val);
+        }
+        if let Some(val) = token {
+            builder = builder.with_token(val);
         }
 
         let store = builder
@@ -221,6 +235,27 @@ impl Source for S3Source {
         tokio::fs::write(dest, &bytes).await?;
         Ok(())
     }
+}
+
+fn load_aws_cli_credentials() -> Option<(String, String, Option<String>)> {
+    let out = std::process::Command::new("aws")
+        .args(["configure", "export-credentials", "--format", "process"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let ak = val.get("AccessKeyId")?.as_str()?.to_string();
+    let sk = val.get("SecretAccessKey")?.as_str()?.to_string();
+    let tok = val
+        .get("SessionToken")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned);
+    if ak.is_empty() || sk.is_empty() {
+        return None;
+    }
+    Some((ak, sk, tok))
 }
 
 fn load_tigris_credentials() -> Option<(String, String, Option<String>)> {
