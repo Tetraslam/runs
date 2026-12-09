@@ -1,0 +1,16 @@
+[Unit]
+Description=runs local ML experiment daemon
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/runsd
+Restart=on-failure
+RestartSec=3
+Nice=10
+MemoryHigh=512M
+MemoryMax=1G
+Environment=RUST_LOG=info,runsd=info
+
+[Install]
+WantedBy=default.target

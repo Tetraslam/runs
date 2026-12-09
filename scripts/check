@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+if [ -d python/runs_log ] && command -v uv >/dev/null 2>&1; then
+  PYTHONPATH=python/runs_log uv run --with pytest pytest python/runs_log/tests -q
+fi
