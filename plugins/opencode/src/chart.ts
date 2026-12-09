@@ -56,19 +56,19 @@ export function parseColor(input: unknown, fallback: Rgba): Rgba {
 }
 
 export function defaultPalette(accentInput?: unknown, bgInput?: unknown, textInput?: unknown): ChartPalette {
-  const line = parseColor(accentInput, { r: 130, g: 170, b: 255, a: 255 })
-  const bg = parseColor(bgInput, { r: 22, g: 24, b: 34, a: 255 })
-  const text = parseColor(textInput, { r: 175, g: 185, b: 210, a: 230 })
+  const line = parseColor(accentInput, { r: 138, g: 173, b: 244, a: 255 })
+  const bg = parseColor(bgInput, { r: 30, g: 32, b: 48, a: 255 })
+  const text = parseColor(textInput, { r: 165, g: 173, b: 203, a: 220 })
   return {
     bg,
-    grid: { r: text.r, g: text.g, b: text.b, a: 40 },
-    border: { r: text.r, g: text.g, b: text.b, a: 55 },
+    grid: { r: text.r, g: text.g, b: text.b, a: 34 },
+    border: { r: text.r, g: text.g, b: text.b, a: 48 },
     line,
-    fill: { r: line.r, g: line.g, b: line.b, a: 56 },
-    dot: { r: Math.min(255, line.r + 55), g: Math.min(255, line.g + 55), b: Math.min(255, line.b + 55), a: 255 },
+    fill: { r: line.r, g: line.g, b: line.b, a: 52 },
+    dot: { r: Math.min(255, line.r + 65), g: Math.min(255, line.g + 65), b: Math.min(255, line.b + 65), a: 255 },
     text,
     nan: { r: 245, g: 95, b: 105, a: 235 },
-    restart: { r: 245, g: 190, b: 85, a: 170 },
+    restart: { r: 245, g: 190, b: 85, a: 175 },
   }
 }
 
@@ -146,13 +146,19 @@ const FONT_3X5: Record<string, string[]> = {
   " ": ["000", "000", "000", "000", "000"],
 }
 
+export interface RenderPngOptions {
+  showLabels?: boolean
+}
+
 export function renderChartPng(
   points: ChartPoint[],
   width: number,
   height: number,
   palette: ChartPalette,
   restarts: RestartMarker[] = [],
+  options: RenderPngOptions = {},
 ): Uint8Array {
+  const showLabels = options.showLabels ?? false
   const w = Math.max(64, Math.floor(width))
   const h = Math.max(40, Math.floor(height))
   const buf = new Uint8Array(w * h * 4)
@@ -191,17 +197,17 @@ export function renderChartPng(
     blend(w - 1, y, palette.border)
   }
 
-  const padL = 8
-  const padR = 8
-  const padT = 16
-  const padB = 14
+  const padL = 10
+  const padR = 12
+  const padT = showLabels ? 20 : 12
+  const padB = showLabels ? 18 : 12
   const plotW = Math.max(10, w - padL - padR)
   const plotH = Math.max(10, h - padT - padB)
 
   // Subtle dashed horizontal gridlines (top, mid, bottom)
   for (const frac of [0, 0.5, 1]) {
     const gy = Math.round(padT + frac * plotH)
-    for (let x = padL; x < w - padR; x += 4) {
+    for (let x = padL; x < w - padR; x += 6) {
       blend(x, gy, palette.grid)
       blend(x + 1, gy, palette.grid)
     }
@@ -215,17 +221,25 @@ export function renderChartPng(
   const mapX = (s: number) => padL + ((s - minX) / (maxX - minX)) * (plotW - 1)
   const mapY = (v: number) => padT + (1 - (v - minY) / (maxY - minY)) * (plotH - 1)
 
+  // Faint solid zero-reference line when series spans negative and positive values
+  if (hasFinite && minY < 0 && maxY > 0) {
+    const zy = Math.round(mapY(0))
+    for (let x = padL; x < w - padR; x++) {
+      blend(x, zy, palette.text, 0.25)
+    }
+  }
+
   // Vertical amber markers at restart boundaries
   for (const rs of restarts) {
     if (rs.next_step >= minX && rs.next_step <= maxX) {
       const rx = Math.round(mapX(rs.next_step))
-      for (let y = padT; y <= padT + plotH; y += 3) {
+      for (let y = padT; y <= padT + plotH; y += 4) {
         blend(rx, y, palette.restart)
       }
     }
   }
 
-  // Draw soft vertical gradient fill under segments + Xiaolin Wu antialiased polyline
+  // Crisp 2.5px Xiaolin Wu antialiased polyline
   const drawAaLine = (x0: number, y0: number, x1: number, y1: number, c: Rgba) => {
     const steep = Math.abs(y1 - y0) > Math.abs(x1 - x0)
     let ax = x0
@@ -246,11 +260,13 @@ export function renderChartPng(
 
     const plot = (px: number, py: number, alpha: number) => {
       if (steep) {
+        blend(py - 1, px, c, alpha * 0.45)
         blend(py, px, c, alpha)
-        blend(py + 1, px, c, alpha * 0.65)
+        blend(py + 1, px, c, alpha * 0.75)
       } else {
+        blend(px, py - 1, c, alpha * 0.45)
         blend(px, py, c, alpha)
-        blend(px, py + 1, c, alpha * 0.65)
+        blend(px, py + 1, c, alpha * 0.75)
       }
     }
 
@@ -276,7 +292,6 @@ export function renderChartPng(
     for (const p of points) {
       const px = mapX(p.step)
       if (p.value === null) {
-        // NaN spike indicator
         const ix = Math.round(px)
         for (let y = padT; y <= baseY; y += 2) {
           blend(ix, y, palette.nan, 0.85)
@@ -304,7 +319,7 @@ export function renderChartPng(
     for (let x = padL; x < w - padR; x++) {
       if (!Number.isFinite(colTop[x])) continue
       const topY = Math.round(colTop[x])
-      const spanY = Math.max(1, baseY - topY + 6)
+      const spanY = Math.max(1, baseY - topY + 8)
       for (let y = topY + 1; y <= baseY; y++) {
         const fade = 1 - (y - topY) / spanY
         blend(x, y, palette.fill, fade * fade)
@@ -318,43 +333,45 @@ export function renderChartPng(
 
     // Highlight latest point with a crisp dot
     if (lastValid) {
-      for (let dy = -3; dy <= 3; dy++) {
-        for (let dx = -3; dx <= 3; dx++) {
+      const r = w >= 500 ? 4.2 : 3.2
+      for (let dy = -5; dy <= 5; dy++) {
+        for (let dx = -5; dx <= 5; dx++) {
           const d = Math.hypot(dx, dy)
-          if (d <= 3.2) {
-            blend(lastValid.x + dx, lastValid.y + dy, palette.dot, d <= 2 ? 1 : (3.2 - d) / 1.2)
+          if (d <= r) {
+            blend(lastValid.x + dx, lastValid.y + dy, palette.dot, d <= r - 1.2 ? 1 : (r - d) / 1.2)
           }
         }
       }
     }
 
-    // Crisp 3x5 bitmap numeric labels: max (top-left), min (bottom-left), last (top-right)
-    const drawText = (str: string, x0: number, y0: number, scale: number, c: Rgba) => {
-      let cx = x0
-      for (const ch of str) {
-        const glyph = FONT_3X5[ch] ?? FONT_3X5[" "]
-        for (let gy = 0; gy < 5; gy++) {
-          for (let gx = 0; gx < 3; gx++) {
-            if (glyph[gy][gx] === "1") {
-              for (let sy = 0; sy < scale; sy++) {
-                for (let sx = 0; sx < scale; sx++) {
-                  blend(cx + gx * scale + sx, y0 + gy * scale + sy, c)
+    if (showLabels) {
+      const drawText = (str: string, x0: number, y0: number, scale: number, c: Rgba) => {
+        let cx = x0
+        for (const ch of str) {
+          const glyph = FONT_3X5[ch] ?? FONT_3X5[" "]
+          for (let gy = 0; gy < 5; gy++) {
+            for (let gx = 0; gx < 3; gx++) {
+              if (glyph[gy][gx] === "1") {
+                for (let sy = 0; sy < scale; sy++) {
+                  for (let sx = 0; sx < scale; sx++) {
+                    blend(cx + gx * scale + sx, y0 + gy * scale + sy, c)
+                  }
                 }
               }
             }
           }
+          cx += 4 * scale
         }
-        cx += 4 * scale
       }
-    }
 
-    const scale = w >= 600 ? 2 : 1
-    drawText(formatNum(maxY), padL, 5, scale, palette.text)
-    drawText(formatNum(minY), padL, h - 5 * scale - 4, scale, palette.text)
-    if (lastValid) {
-      const label = formatNum(lastValid.v)
-      const labelW = label.length * 4 * scale
-      drawText(label, w - padR - labelW, 5, scale, palette.dot)
+      const scale = w >= 600 ? 2 : 1
+      drawText(formatNum(maxY), padL, 5, scale, palette.text)
+      drawText(formatNum(minY), padL, h - 5 * scale - 4, scale, palette.text)
+      if (lastValid) {
+        const label = formatNum(lastValid.v)
+        const labelW = label.length * 4 * scale
+        drawText(label, w - padR - labelW, 5, scale, palette.dot)
+      }
     }
   }
 

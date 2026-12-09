@@ -320,7 +320,14 @@ export default Plugin.define({
     )
 
     // Reusable chart renderer supporting pixel (Kitty), blocks, braille, and multi-spark modes.
-    const ChartCanvas = (props: { widthCols: number; heightRows: number; pxWidth: number; pxHeight: number }) => {
+    const ChartCanvas = (props: {
+      widthCols: number
+      fullWidth?: boolean
+      heightRows: number
+      pxWidth: number
+      pxHeight: number
+      showLabels?: boolean
+    }) => {
       const plugin = usePlugin()
       const effectiveMode = createMemo<ChartMode>(() => {
         const m = saved.mode
@@ -330,9 +337,12 @@ export default Plugin.define({
 
       const palette = createMemo(() =>
         defaultPalette(
-          (plugin.theme as any)?.accent?.base ?? (plugin.theme as any)?.primary ?? "#82aaff",
-          (plugin.theme as any)?.background?.panel ?? (plugin.theme as any)?.background?.base ?? "#161822",
-          (plugin.theme as any)?.text?.muted ?? (plugin.theme as any)?.text?.base ?? "#afb9d2",
+          (plugin.theme as any)?.accent?.base ?? (plugin.theme as any)?.primary ?? "#8aadf4",
+          (plugin.theme as any)?.background?.element ??
+            (plugin.theme as any)?.background?.panel ??
+            (plugin.theme as any)?.background?.base ??
+            "#1e2030",
+          (plugin.theme as any)?.text?.muted ?? (plugin.theme as any)?.text?.base ?? "#a5adcb",
         ),
       )
 
@@ -347,7 +357,9 @@ export default Plugin.define({
         if (effectiveMode() !== "pixel" && effectiveMode() !== "blocks") return undefined
         const p = pts()
         if (p.length === 0) return undefined
-        return renderChartPng(p, props.pxWidth, props.pxHeight, palette(), series()?.restarts ?? [])
+        return renderChartPng(p, props.pxWidth, props.pxHeight, palette(), series()?.restarts ?? [], {
+          showLabels: props.showLabels ?? false,
+        })
       })
 
       const brailleLines = createMemo(() => {
@@ -359,19 +371,20 @@ export default Plugin.define({
         if (effectiveMode() !== "spark") return []
         const s = series()
         const names = metricNames().slice(0, 4)
+        const barW = Math.max(8, props.widthCols - 20)
         return names.map((m) => {
           const p = toPoints(s?.series[m])
           const sum = activeRun()?.latest_metrics[m]
           return {
             name: m,
-            line: renderSparkline(p, Math.max(10, props.widthCols - 16)),
+            line: renderSparkline(p, barW),
             last: formatNum(sum?.last_val),
           }
         })
       })
 
       return (
-        <box flexDirection="column">
+        <box flexDirection="column" width={props.fullWidth ? "100%" : props.widthCols}>
           <Show when={effectiveMode() === "pixel" || effectiveMode() === "blocks"}>
             <Show
               when={png()}
@@ -382,7 +395,10 @@ export default Plugin.define({
                   source={bytes()}
                   fit="fill"
                   protocol={effectiveMode() === "blocks" ? "blocks" : "auto"}
-                  style={{ width: props.widthCols, height: props.heightRows }}
+                  style={{
+                    width: props.fullWidth ? "100%" : props.widthCols,
+                    height: props.heightRows,
+                  }}
                   onError={() => setImageFailed(true)}
                 />
               )}
@@ -396,9 +412,11 @@ export default Plugin.define({
           <Show when={effectiveMode() === "spark"}>
             <For each={sparkRows()}>
               {(row) => (
-                <text fg={plugin.theme.text.base}>
-                  {row.name.slice(0, 10).padEnd(10)} {row.line} {row.last}
-                </text>
+                <box flexDirection="row" justifyContent="space-between" width="100%">
+                  <text fg={plugin.theme.text.muted}>{row.name.slice(0, 11).padEnd(11)}</text>
+                  <text fg={(plugin.theme as any)?.accent?.base ?? plugin.theme.text.base}>{row.line}</text>
+                  <text fg={plugin.theme.text.base}>{row.last.padStart(7)}</text>
+                </box>
               )}
             </For>
           </Show>
@@ -424,11 +442,11 @@ export default Plugin.define({
       })
 
       return (
-        <box flexDirection="column" marginTop={1} gap={0}>
-          <box flexDirection="row" justifyContent="space-between">
+        <box flexDirection="column" width="100%" marginTop={1} gap={0}>
+          {/* Section header matching ▼ MCP rhythm */}
+          <box flexDirection="row" justifyContent="space-between" width="100%">
             <text fg={plugin.theme.text.base} onMouseUp={toggleCollapse}>
-              <b>{saved.collapsed ? "▸" : "▼"} Runs</b>{" "}
-              <span fg={statusColor()}>{online() ? (r() ? statusGlyph(r()!.status) : "○") : "×"}</span>
+              <b>{saved.collapsed ? "▸" : "▼"} Runs</b>
             </text>
             <Show when={!saved.collapsed && online() && r()}>
               <box flexDirection="row" gap={1}>
@@ -452,39 +470,68 @@ export default Plugin.define({
               }
             >
               {(run: any) => (
-                <box flexDirection="column" marginTop={0}>
-                  <box flexDirection="row" justifyContent="space-between">
+                <box flexDirection="column" width="100%" gap={0}>
+                  {/* Run row: bullet + name left, step right (aligned like MCP rows) */}
+                  <box flexDirection="row" justifyContent="space-between" width="100%">
                     <text fg={plugin.theme.text.base} onMouseUp={() => void openRunPicker()}>
-                      {saved.pinnedRunId === run().id ? "* " : ""}
-                      {run().name.slice(0, 22)}
+                      <span fg={statusColor()}>{statusGlyph(run().status)}</span>{" "}
+                      {saved.pinnedRunId === run().id ? "*" : ""}
+                      {run().name.slice(0, 20)}
                     </text>
                     <text fg={plugin.theme.text.muted}>
-                      {run().step_col} {run().last_step !== null && run().last_step !== undefined ? Math.round(run().last_step) : "-"}
+                      {run().step_col}{" "}
+                      {run().last_step !== null && run().last_step !== undefined
+                        ? Math.round(run().last_step)
+                        : "-"}
                     </text>
                   </box>
 
-                  <ChartCanvas widthCols={34} heightRows={7} pxWidth={384} pxHeight={148} />
-
+                  {/* Metric header above the chart: metric name left, current value right */}
                   <Show when={saved.mode !== "spark" && m()}>
-                    <box flexDirection="row" justifyContent="space-between">
-                      <text fg={plugin.theme.text.muted} onMouseUp={() => cycleMetric(-1)}>
-                        ◀
-                      </text>
+                    <box flexDirection="row" justifyContent="space-between" width="100%" marginTop={1}>
                       <text fg={plugin.theme.text.base} onMouseUp={() => void openMetricPicker()}>
-                        {m()!.slice(0, 18)} ({activeMetricIndex() + 1}/{metricNames().length})
+                        <b>{m()!.slice(0, 22)}</b>
                       </text>
-                      <text fg={plugin.theme.text.muted} onMouseUp={() => cycleMetric(1)}>
-                        ▶
+                      <text fg={(plugin.theme as any)?.accent?.base ?? plugin.theme.text.base}>
+                        <b>{formatNum(mSum()?.last_val)}</b>
+                        {mSum()?.has_nan ? " !" : ""}
                       </text>
                     </box>
+                  </Show>
+
+                  {/* Edge-to-edge full-width chart */}
+                  <box width="100%" marginTop={saved.mode === "spark" ? 1 : 0}>
+                    <ChartCanvas
+                      widthCols={38}
+                      fullWidth
+                      heightRows={8}
+                      pxWidth={640}
+                      pxHeight={224}
+                      showLabels={false}
+                    />
+                  </box>
+
+                  {/* Clean bounds & navigation rows below the chart */}
+                  <Show when={saved.mode !== "spark" && m()}>
                     <Show when={mSum()}>
                       {(sum: any) => (
-                        <text fg={plugin.theme.text.muted}>
-                          last {formatNum(sum().last_val)} · [{formatNum(sum().min_val)}..{formatNum(sum().max_val)}]
-                          {sum().has_nan ? " · NaN!" : ""}
-                        </text>
+                        <box flexDirection="row" justifyContent="space-between" width="100%">
+                          <text fg={plugin.theme.text.muted}>min {formatNum(sum().min_val)}</text>
+                          <text fg={plugin.theme.text.muted}>max {formatNum(sum().max_val)}</text>
+                        </box>
                       )}
                     </Show>
+                    <box flexDirection="row" justifyContent="space-between" width="100%">
+                      <text fg={plugin.theme.text.muted} onMouseUp={() => cycleMetric(-1)}>
+                        ◀ prev
+                      </text>
+                      <text fg={plugin.theme.text.muted} onMouseUp={() => void openMetricPicker()}>
+                        {activeMetricIndex() + 1} / {metricNames().length}
+                      </text>
+                      <text fg={plugin.theme.text.muted} onMouseUp={() => cycleMetric(1)}>
+                        next ▶
+                      </text>
+                    </box>
                   </Show>
                 </box>
               )}
@@ -570,9 +617,11 @@ export default Plugin.define({
                 </text>
                 <ChartCanvas
                   widthCols={panelCols()}
+                  fullWidth
                   heightRows={14}
-                  pxWidth={840}
-                  pxHeight={280}
+                  pxWidth={920}
+                  pxHeight={300}
+                  showLabels
                 />
                 <Show when={activeRun()}>
                   {(run: any) => (
