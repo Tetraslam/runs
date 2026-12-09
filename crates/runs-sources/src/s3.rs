@@ -9,11 +9,22 @@ use runs_core::model::RunStatus;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use tokio::sync::RwLock;
+
+#[derive(Clone)]
+struct S3Params {
+    bucket: String,
+    endpoint: Option<String>,
+    region: Option<String>,
+    access_key_env: Option<String>,
+    secret_key_env: Option<String>,
+}
 
 pub struct S3Source {
     name: String,
     prefix: String,
-    store: Arc<dyn ObjectStore>,
+    params: Option<S3Params>,
+    store: RwLock<Arc<dyn ObjectStore>>,
 }
 
 impl S3Source {
@@ -27,77 +38,19 @@ impl S3Source {
         access_key_env: Option<String>,
         secret_key_env: Option<String>,
     ) -> Result<Self> {
-        let mut builder = AmazonS3Builder::from_env().with_bucket_name(&bucket);
-
-        let mut ak = access_key_env
-            .as_deref()
-            .and_then(|k| std::env::var(k).ok())
-            .or_else(|| std::env::var("AWS_ACCESS_KEY_ID").ok());
-        let mut sk = secret_key_env
-            .as_deref()
-            .and_then(|k| std::env::var(k).ok())
-            .or_else(|| std::env::var("AWS_SECRET_ACCESS_KEY").ok());
-        let mut token = std::env::var("AWS_SESSION_TOKEN").ok();
-        let mut resolved_endpoint = endpoint.clone();
-
-        // Auto-load saved Tigris CLI credentials (~/.tigris/config.json) when targeting Tigris,
-        // or AWS CLI v2 session credentials (`aws configure export-credentials`, e.g. `aws login`/SSO)
-        // when targeting AWS S3 and explicit env vars were not provided.
-        let is_tigris = endpoint
-            .as_deref()
-            .is_some_and(|e| e.contains("t3.storage.dev") || e.contains("tigris"));
-        if is_tigris && (ak.is_none() || sk.is_none()) {
-            if let Some((t_ak, t_sk, t_ep)) = load_tigris_credentials() {
-                if ak.is_none() {
-                    ak = Some(t_ak);
-                }
-                if sk.is_none() {
-                    sk = Some(t_sk);
-                }
-                if resolved_endpoint.is_none() {
-                    resolved_endpoint = t_ep;
-                }
-            }
-        } else if !is_tigris
-            && resolved_endpoint.is_none()
-            && (ak.is_none() || sk.is_none())
-            && let Some((a_ak, a_sk, a_tok)) = load_aws_cli_credentials()
-        {
-            ak = Some(a_ak);
-            sk = Some(a_sk);
-            token = a_tok;
-        }
-
-        if let Some(ep) = &resolved_endpoint {
-            builder = builder.with_endpoint(ep);
-            if ep.starts_with("http://") {
-                builder = builder.with_allow_http(true);
-            }
-        }
-        if let Some(reg) = &region {
-            builder = builder.with_region(reg);
-        } else if resolved_endpoint.is_some() {
-            builder = builder.with_region("auto");
-        }
-
-        if let Some(val) = ak {
-            builder = builder.with_access_key_id(val);
-        }
-        if let Some(val) = sk {
-            builder = builder.with_secret_access_key(val);
-        }
-        if let Some(val) = token {
-            builder = builder.with_token(val);
-        }
-
-        let store = builder
-            .build()
-            .with_context(|| format!("building S3/Tigris client for bucket '{bucket}'"))?;
-
+        let params = S3Params {
+            bucket,
+            endpoint,
+            region,
+            access_key_env,
+            secret_key_env,
+        };
+        let store = build_s3_store(&params)?;
         Ok(Self {
             name,
             prefix: prefix.trim_matches('/').to_string(),
-            store: Arc::new(store),
+            params: Some(params),
+            store: RwLock::new(store),
         })
     }
 
@@ -105,7 +58,39 @@ impl S3Source {
         Self {
             name,
             prefix: prefix.trim_matches('/').to_string(),
-            store,
+            params: None,
+            store: RwLock::new(store),
+        }
+    }
+
+    async fn current_store(&self) -> Arc<dyn ObjectStore> {
+        self.store.read().await.clone()
+    }
+
+    /// Rebuild the S3 client when short-lived credentials (e.g. `aws login` / SSO) expire.
+    async fn maybe_refresh(&self, err: &anyhow::Error) -> bool {
+        let msg = format!("{err:#}");
+        let is_auth = msg.contains("403")
+            || msg.contains("401")
+            || msg.contains("ExpiredToken")
+            || msg.contains("InvalidToken")
+            || msg.contains("RequestExpired");
+        if !is_auth {
+            return false;
+        }
+        let Some(params) = self.params.clone() else {
+            return false;
+        };
+        let rebuilt = tokio::task::spawn_blocking(move || build_s3_store(&params))
+            .await
+            .ok()
+            .and_then(|r| r.ok());
+        if let Some(new_store) = rebuilt {
+            *self.store.write().await = new_store;
+            tracing::info!(source = %self.name, "refreshed S3 credentials after auth error");
+            true
+        } else {
+            false
         }
     }
 
@@ -121,27 +106,8 @@ impl S3Source {
         parts.push(file_relpath.trim_start_matches('/'));
         ObjPath::from(parts.join("/"))
     }
-}
 
-#[async_trait]
-impl Source for S3Source {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn kind(&self) -> &'static str {
-        "s3"
-    }
-
-    fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            live_watch: false,
-            logs: false,
-            stop: false,
-        }
-    }
-
-    async fn discover(&self) -> Result<Vec<DiscoveredRun>> {
+    async fn discover_with(&self, store: &Arc<dyn ObjectStore>) -> Result<Vec<DiscoveredRun>> {
         let list_prefix = if self.prefix.is_empty() {
             None
         } else {
@@ -149,7 +115,7 @@ impl Source for S3Source {
         };
 
         let mut grouped: BTreeMap<String, Vec<DiscoveredFile>> = BTreeMap::new();
-        let mut stream = self.store.list(list_prefix.as_ref());
+        let mut stream = store.list(list_prefix.as_ref());
         while let Some(meta) = stream.try_next().await? {
             let full = meta.location.to_string();
             let rel = if self.prefix.is_empty() {
@@ -192,14 +158,15 @@ impl Source for S3Source {
         Ok(runs)
     }
 
-    async fn read_range(
+    async fn read_range_with(
         &self,
+        store: &Arc<dyn ObjectStore>,
         run_relpath: &str,
         file_relpath: &str,
         offset: u64,
     ) -> Result<RangeChunk> {
         let loc = self.obj_path(run_relpath, file_relpath);
-        let head = self.store.head(&loc).await?;
+        let head = store.head(&loc).await?;
         let len = head.size;
         if len == offset {
             return Ok(RangeChunk {
@@ -213,12 +180,80 @@ impl Source for S3Source {
         } else {
             (offset, false)
         };
-        let bytes = self.store.get_range(&loc, start..len).await?;
+        let bytes = store.get_range(&loc, start..len).await?;
         Ok(RangeChunk {
             new_offset: start + bytes.len() as u64,
             data: bytes.to_vec(),
             truncated,
         })
+    }
+
+    async fn fetch_artifact_with(
+        &self,
+        store: &Arc<dyn ObjectStore>,
+        run_relpath: &str,
+        file_relpath: &str,
+        dest: &Path,
+    ) -> Result<()> {
+        let loc = self.obj_path(run_relpath, file_relpath);
+        let bytes = store.get(&loc).await?.bytes().await?;
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        tokio::fs::write(dest, &bytes).await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Source for S3Source {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind(&self) -> &'static str {
+        "s3"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            live_watch: false,
+            logs: false,
+            stop: false,
+        }
+    }
+
+    async fn discover(&self) -> Result<Vec<DiscoveredRun>> {
+        let store = self.current_store().await;
+        match self.discover_with(&store).await {
+            Ok(v) => Ok(v),
+            Err(e) if self.maybe_refresh(&e).await => {
+                let fresh = self.current_store().await;
+                self.discover_with(&fresh).await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn read_range(
+        &self,
+        run_relpath: &str,
+        file_relpath: &str,
+        offset: u64,
+    ) -> Result<RangeChunk> {
+        let store = self.current_store().await;
+        match self
+            .read_range_with(&store, run_relpath, file_relpath, offset)
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(e) if self.maybe_refresh(&e).await => {
+                let fresh = self.current_store().await;
+                self.read_range_with(&fresh, run_relpath, file_relpath, offset)
+                    .await
+            }
+            Err(e) => Err(e),
+        }
     }
 
     async fn fetch_artifact(
@@ -227,14 +262,91 @@ impl Source for S3Source {
         file_relpath: &str,
         dest: &Path,
     ) -> Result<()> {
-        let loc = self.obj_path(run_relpath, file_relpath);
-        let bytes = self.store.get(&loc).await?.bytes().await?;
-        if let Some(parent) = dest.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+        let store = self.current_store().await;
+        match self
+            .fetch_artifact_with(&store, run_relpath, file_relpath, dest)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(e) if self.maybe_refresh(&e).await => {
+                let fresh = self.current_store().await;
+                self.fetch_artifact_with(&fresh, run_relpath, file_relpath, dest)
+                    .await
+            }
+            Err(e) => Err(e),
         }
-        tokio::fs::write(dest, &bytes).await?;
-        Ok(())
     }
+}
+
+fn build_s3_store(params: &S3Params) -> Result<Arc<dyn ObjectStore>> {
+    let mut builder = AmazonS3Builder::from_env().with_bucket_name(&params.bucket);
+
+    let mut ak = params
+        .access_key_env
+        .as_deref()
+        .and_then(|k| std::env::var(k).ok())
+        .or_else(|| std::env::var("AWS_ACCESS_KEY_ID").ok());
+    let mut sk = params
+        .secret_key_env
+        .as_deref()
+        .and_then(|k| std::env::var(k).ok())
+        .or_else(|| std::env::var("AWS_SECRET_ACCESS_KEY").ok());
+    let mut token = std::env::var("AWS_SESSION_TOKEN").ok();
+    let mut resolved_endpoint = params.endpoint.clone();
+
+    let is_tigris = params
+        .endpoint
+        .as_deref()
+        .is_some_and(|e| e.contains("t3.storage.dev") || e.contains("tigris"));
+    if is_tigris
+        && (ak.is_none() || sk.is_none())
+        && let Some((t_ak, t_sk, t_ep)) = load_tigris_credentials()
+    {
+        if ak.is_none() {
+            ak = Some(t_ak);
+        }
+        if sk.is_none() {
+            sk = Some(t_sk);
+        }
+        if resolved_endpoint.is_none() {
+            resolved_endpoint = t_ep;
+        }
+    } else if !is_tigris
+        && resolved_endpoint.is_none()
+        && (ak.is_none() || sk.is_none())
+        && let Some((a_ak, a_sk, a_tok)) = load_aws_cli_credentials()
+    {
+        ak = Some(a_ak);
+        sk = Some(a_sk);
+        token = a_tok;
+    }
+
+    if let Some(ep) = &resolved_endpoint {
+        builder = builder.with_endpoint(ep);
+        if ep.starts_with("http://") {
+            builder = builder.with_allow_http(true);
+        }
+    }
+    if let Some(reg) = &params.region {
+        builder = builder.with_region(reg);
+    } else if resolved_endpoint.is_some() {
+        builder = builder.with_region("auto");
+    }
+
+    if let Some(val) = ak {
+        builder = builder.with_access_key_id(val);
+    }
+    if let Some(val) = sk {
+        builder = builder.with_secret_access_key(val);
+    }
+    if let Some(val) = token {
+        builder = builder.with_token(val);
+    }
+
+    let store = builder
+        .build()
+        .with_context(|| format!("building S3/Tigris client for bucket '{}'", params.bucket))?;
+    Ok(Arc::new(store))
 }
 
 fn load_aws_cli_credentials() -> Option<(String, String, Option<String>)> {
