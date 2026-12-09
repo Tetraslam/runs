@@ -1098,17 +1098,6 @@ fn redraw(
                 metrics.len(),
             ));
 
-            let overlays: Vec<OverlaySeries<'_>> = active_ids
-                .iter()
-                .enumerate()
-                .filter_map(|(i, id)| {
-                    st.series.get(id).map(|payload| OverlaySeries {
-                        color_idx: i,
-                        payload,
-                    })
-                })
-                .collect();
-
             let ema = st.ema();
             let log_scale = st.log_scale;
             let dark = st.dark;
@@ -1135,6 +1124,16 @@ fn redraw(
             );
             if st.charts_cache_key != charts_key {
                 st.charts_cache_key = charts_key;
+                let overlays: Vec<OverlaySeries<'_>> = active_ids
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, id)| {
+                        st.series.get(id).map(|payload| OverlaySeries {
+                            color_idx: i,
+                            payload,
+                        })
+                    })
+                    .collect();
 
                 for (i, slot) in w.chart_slots.iter().enumerate() {
                     if i >= per_page || i >= page_metrics.len() {
