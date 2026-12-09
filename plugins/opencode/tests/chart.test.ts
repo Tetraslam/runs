@@ -55,21 +55,23 @@ describe("chart renderers", () => {
       fetch(req) {
         const url = new URL(req.url)
         if (url.pathname === "/api/runs") {
-          return Response.json([
-            {
-              id: "local/demo",
-              source: "local",
-              name: "demo",
-              relpath: "demo",
-              uri: "local://local/demo",
-              status: "running",
-              step_col: "update",
-              last_step: 2000,
-              row_count: 40,
-              restarts: [],
-              latest_metrics: {},
-            },
-          ])
+          return Response.json({
+            runs: [
+              {
+                id: "local/demo",
+                source: "local",
+                name: "demo",
+                relpath: "demo",
+                uri: "local://local/demo",
+                status: "running",
+                step_col: "update",
+                last_step: 2000,
+                row_count: 40,
+                restarts: [],
+                latest_metrics: {},
+              },
+            ],
+          })
         }
         if (url.pathname === "/api/runs/local%2Fdemo/series") {
           return Response.json({
