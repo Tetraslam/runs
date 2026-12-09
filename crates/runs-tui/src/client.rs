@@ -14,6 +14,7 @@ pub enum NetCmd {
     FetchDetail(String),
     FetchDiff(String, String),
     FetchMedia {
+        slot: usize,
         run_id: String,
         relpath: String,
         sheet: bool,
@@ -34,6 +35,7 @@ pub enum UiMsg {
     Detail(Box<RunDetail>),
     Diff(DiffReport),
     MediaReady {
+        slot: usize,
         run_id: String,
         relpath: String,
         sheet: bool,
@@ -193,6 +195,7 @@ async fn handle_cmd(client: &reqwest::Client, base: &str, proxy: &AppProxy, cmd:
             }
         }
         NetCmd::FetchMedia {
+            slot,
             run_id,
             relpath,
             sheet,
@@ -212,6 +215,7 @@ async fn handle_cmd(client: &reqwest::Client, base: &str, proxy: &AppProxy, cmd:
                     .map(PathBuf::from);
                 if let Ok(bytes) = resp.bytes().await {
                     let _ = proxy.send(UiMsg::MediaReady {
+                        slot,
                         run_id,
                         relpath,
                         sheet,

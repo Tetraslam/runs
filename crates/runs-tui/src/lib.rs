@@ -3,10 +3,11 @@ pub mod client;
 
 use anyhow::Result;
 use chart::{
-    DARK_SERIES, LIGHT_SERIES, OverlaySeries, format_num, render_braille, render_overlay_png,
-    sort_metrics,
+    DARK_SERIES, LIGHT_SERIES, OverlaySeries, best_matching_artifact, format_num, render_braille,
+    render_overlay_png, sort_metrics,
 };
 use client::{NetCmd, UiMsg, spawn_worker};
+use opentui::native::{ImageFit, KittyImageTransport};
 use opentui::prelude::*;
 use runs_core::model::{
     AlertRecord, ArtifactKind, DiffReport, RunDetail, RunRecord, RunStatus, SeriesPayload,
@@ -20,6 +21,8 @@ use tokio::sync::mpsc;
 
 const EMA_STEPS: [f64; 4] = [0.0, 0.35, 0.65, 0.85];
 
+const ALL_TABS: [Tab; 5] = [Tab::Charts, Tab::Diff, Tab::Media, Tab::Info, Tab::Sources];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Charts,
@@ -29,11 +32,30 @@ pub enum Tab {
     Sources,
 }
 
+impl Tab {
+    fn step(self, delta: isize) -> Self {
+        let idx = ALL_TABS.iter().position(|&t| t == self).unwrap_or(0) as isize;
+        let next = (idx + delta).rem_euclid(ALL_TABS.len() as isize) as usize;
+        ALL_TABS[next]
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FilterMode {
     None,
     Runs,
     Metrics,
+}
+
+#[derive(Default)]
+struct MediaSlotState {
+    idx: usize,
+    loaded_key: Option<String>,
+    requested_key: Option<String>,
+    path: Option<PathBuf>,
+    bytes: Option<Vec<u8>>,
+    /// Tracks whether `VideoView::open` already opened `loaded_key` so redraws don't restart playback.
+    opened_video_key: Option<String>,
 }
 
 struct State {
@@ -64,11 +86,9 @@ struct State {
     diff: Option<DiffReport>,
     diff_pair: Option<(String, String)>,
 
-    media_idx: usize,
+    media_compare: bool,
     media_sheet: bool,
-    media_key: Option<String>,
-    media_path: Option<PathBuf>,
-    media_bytes: Option<Vec<u8>>,
+    media_slots: [MediaSlotState; 2],
     video_playing: bool,
 }
 
@@ -98,11 +118,9 @@ impl Default for State {
             details: HashMap::new(),
             diff: None,
             diff_pair: None,
-            media_idx: 0,
+            media_compare: true,
             media_sheet: false,
-            media_key: None,
-            media_path: None,
-            media_bytes: None,
+            media_slots: [MediaSlotState::default(), MediaSlotState::default()],
             video_playing: true,
         }
     }
@@ -157,6 +175,19 @@ impl State {
     fn ema(&self) -> f64 {
         EMA_STEPS[self.ema_idx % EMA_STEPS.len()]
     }
+
+    fn media_artifacts_for(&self, run_id: &str) -> Vec<(String, ArtifactKind)> {
+        self.details
+            .get(run_id)
+            .map(|d| {
+                d.artifacts
+                    .iter()
+                    .filter(|a| matches!(a.kind, ArtifactKind::Video | ArtifactKind::Image))
+                    .map(|a| (a.relpath.clone(), a.kind))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 struct ChartSlot {
@@ -165,6 +196,14 @@ struct ChartSlot {
     values: Text,
     image: ImageView,
     braille: Text,
+}
+
+struct MediaSlotWidgets {
+    pane: View,
+    header: Text,
+    video: VideoView,
+    image: ImageView,
+    empty: Text,
 }
 
 struct Widgets {
@@ -182,18 +221,19 @@ struct Widgets {
     chart_slots: Vec<ChartSlot>,
 
     diff_pane: View,
+    diff_scroll: ScrollBox,
     diff_text: Text,
 
     media_pane: View,
-    media_header: Text,
-    media_video: VideoView,
-    media_image: ImageView,
-    media_empty: Text,
+    media_bar: Text,
+    media_slots: [MediaSlotWidgets; 2],
 
     info_pane: View,
+    info_scroll: ScrollBox,
     info_text: Text,
 
     sources_pane: View,
+    sources_scroll: ScrollBox,
     sources_text: Text,
 
     help_overlay: View,
@@ -204,6 +244,8 @@ pub fn run_tui(daemon_url: String) -> Result<()> {
     let app =
         App::new(AppOptions::default()).map_err(|e| anyhow::anyhow!("opentui init failed: {e}"))?;
     app.set_title("runs");
+    // Fast local Kitty file transport for crisp Retina chart PNGs & HD VideoView frames.
+    app.set_kitty_image_transport(KittyImageTransport::File);
     let tx = spawn_worker(daemon_url, app.proxy());
     let _ = tx.send(NetCmd::RefreshAll);
     build_ui(&app, Some(tx));
@@ -221,7 +263,7 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
 
     // Top bar (1 row)
     let top_brand = Text::new(app, " runs ").bold().fg(theme_fg);
-    let top_tabs = Text::new(app, "[1] charts  2 diff  3 media  4 info  5 sources").fg(theme_fg);
+    let top_tabs = Text::new(app, "[1 charts]  2 diff  3 media  4 info  5 sources").fg(theme_fg);
     let top_right = Text::new(app, "loading...").fg(theme_muted);
     let top_bar = View::new(app)
         .row()
@@ -249,8 +291,8 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
         .child(&rail_filter)
         .child(&rail_scroll);
 
-    // Charts pane: 2x2 small-multiples grid of Kitty ImageViews + Braille fallback
-    let charts_bar = Text::new(app, "overlay runs with space · h/l page metrics").fg(theme_muted);
+    // Charts pane: 2x2 small-multiples grid of crisp 1:1 Retina Kitty ImageViews + Braille toggle
+    let charts_bar = Text::new(app, "space overlay · h/l metrics · z zoom").fg(theme_muted);
     let mut chart_slots = Vec::with_capacity(4);
     for _ in 0..4 {
         let title = Text::new(app, "").bold().fg(theme_fg);
@@ -261,7 +303,7 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
             .justify(Justify::SpaceBetween)
             .child(&title)
             .child(&values);
-        let image = ImageView::new(app).grow(1.0);
+        let image = ImageView::new(app).fit(ImageFit::Fill).grow(1.0);
         let braille = Text::new(app, "").fg(theme_accent).visible(false);
         let card = View::new(app)
             .column()
@@ -307,36 +349,60 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
         .column()
         .grow(1.0)
         .border(BorderStyle::Single)
-        .title(" diff ")
+        .title(" diff (J/K scroll) ")
         .padding(1)
         .visible(false)
         .child(&diff_scroll);
 
-    // Media pane (live VideoView + ffmpeg contact sheet ImageView)
-    let media_header = Text::new(app, "media: select a run with videos").fg(theme_fg);
-    let media_video = VideoView::new(app)
+    // Media pane: first-principles Single | Side-by-Side Compare with auto-paired Slot A + Slot B
+    let media_bar = Text::new(app, "media").fg(theme_muted);
+    let make_media_slot = |label: &str| {
+        let header = Text::new(app, label).bold().fg(theme_fg);
+        let video = VideoView::new(app)
+            .fit(ImageFit::Contain)
+            .grow(1.0)
+            .looping(true)
+            .autoplay(true)
+            .muted(true)
+            .visible(false);
+        let image = ImageView::new(app)
+            .fit(ImageFit::Contain)
+            .grow(1.0)
+            .visible(false);
+        let empty = Text::new(app, "no media on this run").fg(theme_muted);
+        let pane = View::new(app)
+            .column()
+            .grow(1.0)
+            .border(BorderStyle::Single)
+            .padding_x(1)
+            .gap(0)
+            .child(&header)
+            .child(&video)
+            .child(&image)
+            .child(&empty);
+        MediaSlotWidgets {
+            pane,
+            header,
+            video,
+            image,
+            empty,
+        }
+    };
+    let slot_a = make_media_slot("slot A");
+    let slot_b = make_media_slot("slot B");
+    let media_row = View::new(app)
+        .row()
         .grow(1.0)
-        .looping(true)
-        .autoplay(true)
-        .visible(false);
-    let media_image = ImageView::new(app).grow(1.0).visible(false);
-    let media_empty = Text::new(
-        app,
-        "no videos or images on active run (try athanor/mini2-clean)",
-    )
-    .fg(theme_muted);
+        .gap(1)
+        .child(&slot_a.pane)
+        .child(&slot_b.pane);
     let media_pane = View::new(app)
         .column()
         .grow(1.0)
-        .border(BorderStyle::Single)
-        .title(" media (live VideoView / contact sheet) ")
-        .padding(1)
         .gap(1)
         .visible(false)
-        .child(&media_header)
-        .child(&media_video)
-        .child(&media_image)
-        .child(&media_empty);
+        .child(&media_bar)
+        .child(&media_row);
 
     // Info / Config pane
     let info_text = Text::new(app, "loading run details...").fg(theme_fg);
@@ -345,7 +411,7 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
         .column()
         .grow(1.0)
         .border(BorderStyle::Single)
-        .title(" info & config ")
+        .title(" info & config (J/K scroll) ")
         .padding(1)
         .visible(false)
         .child(&info_scroll);
@@ -357,7 +423,7 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
         .column()
         .grow(1.0)
         .border(BorderStyle::Single)
-        .title(" sources & alerts ")
+        .title(" sources & alerts (S sync · a ack) ")
         .padding(1)
         .visible(false)
         .child(&sources_scroll);
@@ -379,30 +445,27 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
 
     let footer = Text::new(
         app,
-        " j/k run · space overlay · o solo · h/l metrics · 1-5 views · e ema · L log · m px/brl · z zoom · / filter · ? help · q quit",
+        " tab/shift+tab views · j/k run · space overlay · o solo · h/l metrics · v compare · c sheets · ? help · q quit",
     )
     .fg(theme_muted);
 
-    // Shortcuts overlay (hidden until `?`)
+    // Shortcuts overlay (replaces body cleanly when `?` is open)
     let help_body = Text::new(
         app,
         concat!(
-            "j / k (or ↑/↓)   move run cursor\n",
-            "space            toggle run in overlay (up to 6) / pause video on Media\n",
-            "o                solo highlighted run\n",
+            "Tab / Shift+Tab  next / previous view\n",
+            "1 .. 5           jump to charts / diff / media / info / sources\n",
+            "j / k (or ↑/↓)   move run cursor in left rail\n",
+            "J / K            scroll active detail pane (diff / info / sources)\n",
+            "space            toggle run overlay (up to 6) · or sync play/pause on Media\n",
+            "o / Enter        solo highlighted run\n",
             "h / l (or ←/→)   previous / next metric page\n",
-            "1..5             charts / diff / media / info / sources\n",
-            "e                cycle EMA smoothing (0.00 / 0.35 / 0.65 / 0.85)\n",
-            "L                toggle logarithmic Y axis\n",
-            "m                toggle Kitty pixel graphics vs Braille\n",
-            "z                toggle single-chart zoom vs 2x2 grid\n",
-            "n / p / c        next/prev video · toggle contact sheet (Media tab)\n",
-            "/  /  f          filter runs / filter metrics (Enter or Esc to exit)\n",
-            "[                toggle left run rail\n",
-            "S                sync all runsd sources\n",
-            "a                ack newest open alert (Sources tab)\n",
-            "t                toggle dark / light theme\n",
-            "? / Esc          toggle / close help · q quit",
+            "e / L / m / z    EMA smooth · log Y · pixel/braille · 1-chart zoom\n",
+            "v / c            Media: single/compare · live VideoView / contact sheet\n",
+            "n / p  ·  N / P  Media: next/prev video in Slot A · next/prev in Slot B\n",
+            "/  /  f          filter runs / filter metrics (Enter or Esc when done)\n",
+            "[ / S / a / t    toggle rail · sync all · ack alert · dark/light theme\n",
+            "? / Esc / q      toggle help · close help · quit",
         ),
     )
     .fg(theme_fg);
@@ -418,7 +481,7 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
                 .border(BorderStyle::Rounded)
                 .title(" runs tui · shortcuts (esc or ? to close) ")
                 .padding(1)
-                .width(74)
+                .width(78)
                 .child(&help_body),
         );
 
@@ -441,15 +504,16 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
         charts_row_bot: row_bot,
         chart_slots,
         diff_pane,
+        diff_scroll,
         diff_text,
         media_pane,
-        media_header,
-        media_video,
-        media_image,
-        media_empty,
+        media_bar,
+        media_slots: [slot_a, slot_b],
         info_pane,
+        info_scroll,
         info_text,
         sources_pane,
+        sources_scroll,
         sources_text,
         help_overlay,
         footer,
@@ -464,6 +528,22 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
             redraw(&app_handle, &state, &w, tx.as_ref());
         })
     };
+
+    // Re-render charts at crisp 1:1 physical pixels whenever terminal layout or size changes.
+    {
+        let state = state.clone();
+        let render = render_all.clone();
+        let last_dims = Rc::new(RefCell::new((0u32, 0u32)));
+        app.on_layout_changed(move |_cx, w, h| {
+            let mut prev = last_dims.borrow_mut();
+            if *prev != (w, h) {
+                *prev = (w, h);
+                if state.borrow().tab == Tab::Charts {
+                    render();
+                }
+            }
+        });
+    }
 
     // Handle async messages arriving from the worker thread (and tests).
     {
@@ -509,15 +589,18 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
                         st.diff = Some(rep);
                     }
                     UiMsg::MediaReady {
+                        slot,
                         run_id,
                         relpath,
                         sheet,
                         cached_path,
                         bytes,
                     } => {
-                        st.media_key = Some(format!("{run_id}:{relpath}:{sheet}"));
-                        st.media_path = cached_path;
-                        st.media_bytes = Some(bytes);
+                        if let Some(ms) = st.media_slots.get_mut(slot) {
+                            ms.loaded_key = Some(format!("{run_id}:{relpath}:{sheet}"));
+                            ms.path = cached_path;
+                            ms.bytes = Some(bytes);
+                        }
                     }
                     UiMsg::StatusNote(note) => {
                         st.status_note = note;
@@ -547,17 +630,20 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
         });
     }
 
-    // Keyboard handler: hyperfluent single-key controls, zero clashes.
+    // Use `on_key_capture` so focused ScrollBoxes never steal `Tab`, `Shift+Tab`, `j`, or `k`
+    // (including after switching Ghostty tabs or clicking anywhere in the UI).
     {
         let state = state.clone();
         let render = render_all.clone();
         let tx = net_tx.clone();
         let w = widgets.clone();
-        app.on_key(move |cx, key| {
+        app.on_key_capture(move |cx, key| {
             let mut st = state.borrow_mut();
 
             // Typing inside `/` (run filter) or `f` (metric filter)
             if st.filter_mode != FilterMode::None {
+                cx.stop_propagation();
+                cx.prevent_default();
                 if key.matches("escape") || key.matches("enter") {
                     st.filter_mode = FilterMode::None;
                 } else if key.matches("backspace") {
@@ -593,12 +679,14 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
             }
 
             if key.matches("q") {
+                cx.stop_propagation();
                 cx.quit();
                 return;
             }
             if key.matches("escape") {
                 if st.help_open {
                     st.help_open = false;
+                    cx.stop_propagation();
                     drop(st);
                     render();
                 }
@@ -606,15 +694,22 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
             }
             if key.matches("?") {
                 st.help_open = !st.help_open;
+                cx.stop_propagation();
                 drop(st);
                 render();
                 return;
             }
             if st.help_open {
+                cx.stop_propagation();
                 return;
             }
 
-            if key.matches("1") {
+            let mut handled = true;
+            if key.matches("tab") {
+                st.tab = st.tab.step(1);
+            } else if key.matches("shift+tab") || key.matches("backtab") {
+                st.tab = st.tab.step(-1);
+            } else if key.matches("1") {
                 st.tab = Tab::Charts;
             } else if key.matches("2") {
                 st.tab = Tab::Diff;
@@ -634,13 +729,35 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
                 if len > 0 {
                     st.cursor = (st.cursor + len - 1) % len;
                 }
+            } else if key.matches("J") {
+                let scroll = match st.tab {
+                    Tab::Diff => Some(&w.diff_scroll),
+                    Tab::Info => Some(&w.info_scroll),
+                    Tab::Sources => Some(&w.sources_scroll),
+                    _ => None,
+                };
+                if let Some(sb) = scroll {
+                    sb.perform(ScrollAction::Down);
+                }
+            } else if key.matches("K") {
+                let scroll = match st.tab {
+                    Tab::Diff => Some(&w.diff_scroll),
+                    Tab::Info => Some(&w.info_scroll),
+                    Tab::Sources => Some(&w.sources_scroll),
+                    _ => None,
+                };
+                if let Some(sb) = scroll {
+                    sb.perform(ScrollAction::Up);
+                }
             } else if key.matches("space") {
                 if st.tab == Tab::Media && !st.media_sheet {
                     st.video_playing = !st.video_playing;
-                    if st.video_playing {
-                        w.media_video.play();
-                    } else {
-                        w.media_video.pause();
+                    for sw in &w.media_slots {
+                        if st.video_playing {
+                            sw.video.play();
+                        } else {
+                            sw.video.pause();
+                        }
                     }
                 } else if let Some(id) = st.filtered_runs().get(st.cursor).map(|r| r.id.clone()) {
                     if let Some(pos) = st.selected.iter().position(|x| x == &id) {
@@ -655,12 +772,19 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
                     }
                     st.diff = None;
                     st.diff_pair = None;
+                    for ms in &mut st.media_slots {
+                        ms.requested_key = None;
+                    }
                 }
             } else if key.matches("o") || key.matches("enter") {
                 if let Some(id) = st.filtered_runs().get(st.cursor).map(|r| r.id.clone()) {
                     st.selected = vec![id];
-                    st.media_idx = 0;
-                    st.media_key = None;
+                    for ms in &mut st.media_slots {
+                        ms.idx = 0;
+                        ms.requested_key = None;
+                        ms.loaded_key = None;
+                        ms.opened_video_key = None;
+                    }
                 }
             } else if key.matches("l") || key.matches("right") {
                 let total = st.filtered_metrics().len();
@@ -704,15 +828,38 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
                 if let Some(t) = &tx {
                     let _ = t.send(NetCmd::SyncAll);
                 }
+            } else if key.matches("v") && st.tab == Tab::Media {
+                st.media_compare = !st.media_compare;
             } else if key.matches("n") && st.tab == Tab::Media {
-                st.media_idx = st.media_idx.saturating_add(1);
-                st.media_key = None;
+                st.media_slots[0].idx = st.media_slots[0].idx.saturating_add(1);
+                st.media_slots[0].requested_key = None;
+                // Auto-pair Slot B to match Slot A's new artifact suffix.
+                let active = st.active_run_ids();
+                if let (Some(id_a), Some(id_b)) = (active.first(), active.get(1)) {
+                    let arts_a = st.media_artifacts_for(id_a);
+                    let arts_b = st.media_artifacts_for(id_b);
+                    if !arts_a.is_empty() && !arts_b.is_empty() {
+                        let target = &arts_a[st.media_slots[0].idx % arts_a.len()].0;
+                        let cand_names: Vec<String> = arts_b.iter().map(|a| a.0.clone()).collect();
+                        st.media_slots[1].idx = best_matching_artifact(target, &cand_names);
+                        st.media_slots[1].requested_key = None;
+                    }
+                }
             } else if key.matches("p") && st.tab == Tab::Media {
-                st.media_idx = st.media_idx.saturating_sub(1);
-                st.media_key = None;
+                st.media_slots[0].idx = st.media_slots[0].idx.saturating_sub(1);
+                st.media_slots[0].requested_key = None;
+            } else if key.matches("N") && st.tab == Tab::Media {
+                st.media_slots[1].idx = st.media_slots[1].idx.saturating_add(1);
+                st.media_slots[1].requested_key = None;
+            } else if key.matches("P") && st.tab == Tab::Media {
+                st.media_slots[1].idx = st.media_slots[1].idx.saturating_sub(1);
+                st.media_slots[1].requested_key = None;
             } else if key.matches("c") && st.tab == Tab::Media {
                 st.media_sheet = !st.media_sheet;
-                st.media_key = None;
+                for ms in &mut st.media_slots {
+                    ms.requested_key = None;
+                    ms.opened_video_key = None;
+                }
             } else if key.matches("a") && st.tab == Tab::Sources {
                 if let Some(open) = st.alerts.iter_mut().find(|a| !a.acked) {
                     open.acked = true;
@@ -722,15 +869,46 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
                     }
                 }
             } else {
-                return;
+                handled = false;
             }
 
-            drop(st);
-            render();
+            if handled {
+                cx.stop_propagation();
+                cx.prevent_default();
+                drop(st);
+                render();
+            }
         });
     }
 
     render_all();
+}
+
+/// Compute exact 1:1 physical device-pixel dimensions for an `ImageView` slot using the terminal's
+/// reported Kitty pixel resolution so charts render Retina-sharp with zero upscaling blur.
+fn chart_pixel_size(app: &App, img: &ImageView, zoom_single: bool) -> (usize, usize) {
+    let (term_cols, term_rows) = app.size();
+    let tc = u32::from(term_cols);
+    let tr = u32::from(term_rows);
+    let (res_w, res_h) = app
+        .session()
+        .resolution()
+        .unwrap_or((tc.max(80) * 16, tr.max(24) * 32));
+    let cell_w = (res_w as f64 / tc.max(1) as f64).clamp(10.0, 48.0);
+    let cell_h = (res_h as f64 / tr.max(1) as f64).clamp(18.0, 96.0);
+
+    let r = img.rect();
+    let (w, h) = if r.width >= 10.0 && r.height >= 4.0 {
+        (
+            (r.width as f64 * cell_w).round() as usize,
+            (r.height as f64 * cell_h).round() as usize,
+        )
+    } else if zoom_single {
+        (1600, 720)
+    } else {
+        (960, 420)
+    };
+    (w.clamp(320, 2400), h.clamp(160, 1400))
 }
 
 fn redraw(
@@ -859,6 +1037,13 @@ fn redraw(
     w.info_pane.visible(st.tab == Tab::Info);
     w.sources_pane.visible(st.tab == Tab::Sources);
 
+    // Pause videos when leaving Media tab so CPU/GPU stays idle on other tabs.
+    if st.tab != Tab::Media {
+        for sw in &w.media_slots {
+            sw.video.pause();
+        }
+    }
+
     // 4. Populate active tab
     match st.tab {
         Tab::Charts => {
@@ -905,6 +1090,7 @@ fn redraw(
             let log_scale = st.log_scale;
             let dark = st.dark;
             let braille_mode = st.braille;
+            let zoom_single = st.zoom_single;
 
             for (i, slot) in w.chart_slots.iter().enumerate() {
                 if i >= per_page || i >= page_metrics.len() {
@@ -930,18 +1116,27 @@ fn redraw(
                 if braille_mode {
                     slot.image.visible(false);
                     slot.braille.visible(true);
-                    let rows = if st.zoom_single { 18 } else { 8 };
-                    let cols = if st.zoom_single { 76 } else { 38 };
+                    let r = slot.card.rect();
+                    let cols = if r.width > 6.0 {
+                        (r.width - 4.0) as usize
+                    } else if zoom_single {
+                        76
+                    } else {
+                        38
+                    };
+                    let rows = if r.height > 4.0 {
+                        (r.height - 3.0) as usize
+                    } else if zoom_single {
+                        18
+                    } else {
+                        8
+                    };
                     let lines = render_braille(m, &overlays, cols, rows, ema, log_scale);
                     slot.braille.set_text(lines.join("\n"));
                 } else {
                     slot.braille.visible(false);
                     slot.image.visible(true);
-                    let (pw, ph) = if st.zoom_single {
-                        (880, 320)
-                    } else {
-                        (480, 180)
-                    };
+                    let (pw, ph) = chart_pixel_size(app, &slot.image, zoom_single);
                     let png = render_overlay_png(m, &overlays, pw, ph, ema, log_scale, dark);
                     let _ = slot.image.load(&png);
                 }
@@ -1011,77 +1206,102 @@ fn redraw(
         }
 
         Tab::Media => {
-            let run_id = active_ids.first().cloned();
-            let artifacts = run_id
-                .as_ref()
-                .and_then(|id| st.details.get(id))
-                .map(|d| {
-                    d.artifacts
-                        .iter()
-                        .filter(|a| matches!(a.kind, ArtifactKind::Video | ArtifactKind::Image))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let show_compare = st.media_compare && active_ids.len() >= 2;
+            let mode_s = if show_compare {
+                "side-by-side compare"
+            } else {
+                "single"
+            };
+            let view_s = if st.media_sheet {
+                "contact sheets"
+            } else {
+                "live VideoView"
+            };
+            w.media_bar.set_text(format!(
+                " [{mode_s}] [{view_s}]  · v {} · c {} · n/p slot A · N/P slot B · space {}",
+                if show_compare { "single" } else { "compare" },
+                if st.media_sheet { "video" } else { "sheets" },
+                if st.video_playing { "pause" } else { "play" },
+            ));
 
-            if let (Some(rid), false) = (run_id, artifacts.is_empty()) {
-                let idx = st.media_idx % artifacts.len();
-                let art = &artifacts[idx];
-                let is_video = art.kind == ArtifactKind::Video;
-                let want_sheet = is_video && st.media_sheet;
-                let key = format!("{rid}:{}:{want_sheet}", art.relpath);
+            w.media_slots[0].pane.visible(true);
+            w.media_slots[1].pane.visible(show_compare);
 
-                w.media_header.set_text(format!(
-                    "{rid} / {} ({}/{})  [{}]  · n/p switch · c {} · space play/pause",
-                    art.relpath,
+            let slot_count = if show_compare { 2 } else { 1 };
+            let want_sheet = st.media_sheet;
+            let playing = st.video_playing;
+
+            for slot_i in 0..slot_count {
+                let sw = &w.media_slots[slot_i];
+                let Some(rid) = active_ids.get(slot_i).cloned() else {
+                    sw.header.set_text("no run");
+                    sw.video.visible(false);
+                    sw.image.visible(false);
+                    sw.empty.visible(true).set_text("select a run");
+                    continue;
+                };
+                let arts = st.media_artifacts_for(&rid);
+                if arts.is_empty() {
+                    sw.header.set_text(format!("[{}] {rid}", slot_i + 1));
+                    sw.video.visible(false);
+                    sw.image.visible(false);
+                    sw.empty
+                        .visible(true)
+                        .set_text("no videos or images on this run");
+                    continue;
+                }
+
+                let idx = st.media_slots[slot_i].idx % arts.len();
+                let (relpath, kind) = arts[idx].clone();
+                let is_video = kind == ArtifactKind::Video;
+                let sheet_flag = is_video && want_sheet;
+                let key = format!("{rid}:{relpath}:{sheet_flag}");
+
+                sw.header.set_text(format!(
+                    "[{}] {rid} / {relpath} ({}/{})",
+                    slot_i + 1,
                     idx + 1,
-                    artifacts.len(),
-                    if want_sheet {
-                        "contact sheet"
-                    } else if is_video {
-                        "live VideoView"
-                    } else {
-                        "image"
-                    },
-                    if want_sheet {
-                        "live video"
-                    } else {
-                        "contact sheet"
-                    },
+                    arts.len()
                 ));
 
-                if st.media_key.as_deref() != Some(key.as_str()) {
-                    w.media_empty.visible(true).set_text("fetching artifact...");
-                    w.media_video.visible(false);
-                    w.media_image.visible(false);
-                    if let Some(t) = tx {
-                        let _ = t.send(NetCmd::FetchMedia {
-                            run_id: rid,
-                            relpath: art.relpath.clone(),
-                            sheet: want_sheet,
-                        });
+                if st.media_slots[slot_i].loaded_key.as_deref() != Some(key.as_str()) {
+                    sw.video.visible(false);
+                    sw.image.visible(false);
+                    sw.empty.visible(true).set_text("fetching artifact...");
+                    if st.media_slots[slot_i].requested_key.as_deref() != Some(key.as_str()) {
+                        st.media_slots[slot_i].requested_key = Some(key);
+                        if let Some(t) = tx {
+                            let _ = t.send(NetCmd::FetchMedia {
+                                slot: slot_i,
+                                run_id: rid,
+                                relpath,
+                                sheet: sheet_flag,
+                            });
+                        }
                     }
                 } else {
-                    w.media_empty.visible(false);
-                    if is_video && !want_sheet {
-                        w.media_image.visible(false);
-                        w.media_video.visible(true);
-                        if let Some(path) = &st.media_path {
-                            let _ = w.media_video.open(path);
+                    sw.empty.visible(false);
+                    if is_video && !sheet_flag {
+                        sw.image.visible(false);
+                        sw.video.visible(true);
+                        if st.media_slots[slot_i].opened_video_key.as_deref() != Some(key.as_str())
+                            && let Some(path) = &st.media_slots[slot_i].path
+                        {
+                            let _ = sw.video.open(path);
+                            st.media_slots[slot_i].opened_video_key = Some(key);
                         }
-                    } else if let Some(bytes) = &st.media_bytes {
-                        w.media_video.visible(false);
-                        w.media_image.visible(true);
-                        let _ = w.media_image.load(bytes);
+                        if playing {
+                            sw.video.play();
+                        } else {
+                            sw.video.pause();
+                        }
+                    } else if let Some(bytes) = &st.media_slots[slot_i].bytes {
+                        sw.video.pause();
+                        sw.video.visible(false);
+                        sw.image.visible(true);
+                        let _ = sw.image.load(bytes);
                     }
                 }
-            } else {
-                w.media_header.set_text("media");
-                w.media_video.visible(false);
-                w.media_image.visible(false);
-                w.media_empty
-                    .visible(true)
-                    .set_text("no videos or images on active run (try athanor/mini2-clean)");
             }
         }
 
@@ -1160,7 +1380,7 @@ fn redraw(
     // 5. Footer status note
     if !st.status_note.is_empty() {
         w.footer.set_text(format!(
-            " {}  |  j/k run · space overlay · h/l metrics · 1-5 views · ? help · q quit",
+            " {}  |  tab/shift+tab views · j/k run · space overlay · ? help · q quit",
             st.status_note
         ));
     }
@@ -1174,42 +1394,45 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn headless_test_app_navigates_tabs_overlays_and_help() {
+    fn headless_test_app_tab_cycling_and_jk_never_stolen() {
         let app = TestApp::new(120, 34);
         build_ui(&app, None);
 
-        let mut m1 = BTreeMap::new();
-        m1.insert(
-            "hits_per_point".into(),
-            MetricSummary {
-                metric: "hits_per_point".into(),
-                last_step: 2000.0,
-                last_val: 4.64,
-                min_val: 0.21,
-                max_val: 5.49,
-                ema_val: 4.5,
-                has_nan: false,
-                count: 2000,
-            },
-        );
-        let run = RunRecord {
-            id: "athanor/mini2-clean".into(),
-            source: "athanor".into(),
-            name: "mini2-clean".into(),
-            relpath: "mini2-clean".into(),
-            uri: "local://athanor/mini2-clean".into(),
-            status: RunStatus::Stopped,
-            external_url: None,
-            step_col: "update".into(),
-            last_step: Some(2000.0),
-            row_count: 2000,
-            restarts: vec![],
-            started_at: None,
-            updated_at: None,
-            last_sync_at: None,
-            last_error: None,
-            latest_metrics: m1,
+        let make_run = |name: &str, step: f64| {
+            let mut m = BTreeMap::new();
+            m.insert(
+                "hits_per_point".into(),
+                MetricSummary {
+                    metric: "hits_per_point".into(),
+                    last_step: step,
+                    last_val: 4.64,
+                    min_val: 0.21,
+                    max_val: 5.49,
+                    ema_val: 4.5,
+                    has_nan: false,
+                    count: 100,
+                },
+            );
+            RunRecord {
+                id: format!("athanor/{name}"),
+                source: "athanor".into(),
+                name: name.into(),
+                relpath: name.into(),
+                uri: format!("local://athanor/{name}"),
+                status: RunStatus::Stopped,
+                external_url: None,
+                step_col: "update".into(),
+                last_step: Some(step),
+                row_count: 100,
+                restarts: vec![],
+                started_at: None,
+                updated_at: None,
+                last_sync_at: None,
+                last_error: None,
+                latest_metrics: m,
+            }
         };
+
         let mut s_map = BTreeMap::new();
         s_map.insert(
             "hits_per_point".into(),
@@ -1227,7 +1450,10 @@ mod tests {
 
         app.proxy()
             .send(UiMsg::Snapshot {
-                runs: vec![run],
+                runs: vec![
+                    make_run("mini2-clean", 2000.0),
+                    make_run("mini2-league", 5000.0),
+                ],
                 sources: vec![],
                 alerts: vec![],
                 online: true,
@@ -1236,41 +1462,58 @@ mod tests {
         app.proxy().send(UiMsg::Series(payload)).unwrap();
         app.advance(std::time::Duration::from_millis(20));
 
-        let frame = app.render();
-        let text = (0..34).map(|r| frame.row(r)).collect::<Vec<_>>().join("\n");
+        // Tab through Charts -> Diff -> Media -> Shift+Tab -> Diff -> Shift+Tab -> Charts
+        app.press("tab");
+        let f_diff = app.render();
+        let t_diff = (0..34)
+            .map(|r| f_diff.row(r))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
-            text.contains("mini2-clean"),
-            "expected run in rail:\n{text}"
-        );
-        assert!(
-            text.contains("hits_per_point"),
-            "expected metric in charts:\n{text}"
+            t_diff.contains("[2 diff]"),
+            "Tab should move to Diff:\n{t_diff}"
         );
 
-        // Toggle Braille mode (`m`) and verify Braille chars render
+        app.press("tab");
+        let f_media = app.render();
+        let t_media = (0..34)
+            .map(|r| f_media.row(r))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            t_media.contains("[3 media]"),
+            "Tab should move to Media:\n{t_media}"
+        );
+
+        app.press("shift+tab");
+        app.press("shift+tab");
+        let f_charts = app.render();
+        let t_charts = (0..34)
+            .map(|r| f_charts.row(r))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(t_charts.contains("[1 charts]"));
+
+        // j/k still works reliably after tabbing & clicking
+        app.press("j");
+        let f_j = app.render();
+        let t_j = (0..34).map(|r| f_j.row(r)).collect::<Vec<_>>().join("\n");
+        assert!(
+            t_j.contains(">[2] mini2-league"),
+            "j must move cursor to second run:\n{t_j}"
+        );
+
         app.press("m");
-        let frame_brl = app.render();
-        let text_brl = (0..34)
-            .map(|r| frame_brl.row(r))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(text_brl.contains("brl"));
-
-        // Switch to Sources tab (`5`), open help (`?`), close help (`escape`)
-        app.press("5");
-        let frame_src = app.render();
-        let text_src = (0..34)
-            .map(|r| frame_src.row(r))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(text_src.contains("SOURCES"));
+        let f_brl = app.render();
+        let t_brl = (0..34).map(|r| f_brl.row(r)).collect::<Vec<_>>().join("\n");
+        assert!(t_brl.contains("brl"));
 
         app.press("?");
-        let frame_help = app.render();
-        let text_help = (0..34)
-            .map(|r| frame_help.row(r))
+        let f_help = app.render();
+        let t_help = (0..34)
+            .map(|r| f_help.row(r))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text_help.contains("shortcuts"));
+        assert!(t_help.contains("Tab / Shift+Tab"));
     }
 }

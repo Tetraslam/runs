@@ -325,6 +325,7 @@ pub fn render_overlay_png(
         }
     }
 
+    let hidpi = w >= 900;
     let draw_aa = |buf: &mut [u8],
                    x0: f64,
                    y0: f64,
@@ -355,17 +356,20 @@ pub fn render_overlay_png(
             let frac = intery - fy as f64;
             let mut plot = |px: isize, py: isize, a: f64| {
                 let aa = a * alpha_mul;
-                if steep {
-                    blend(buf, py, px, c, aa);
-                    if thick {
-                        blend(buf, py + 1, px, c, aa * 0.7);
-                        blend(buf, py - 1, px, c, aa * 0.35);
+                let mut put = |u: isize, v: isize, wa: f64| {
+                    if steep {
+                        blend(buf, v, u, c, wa);
+                    } else {
+                        blend(buf, u, v, c, wa);
                     }
-                } else {
-                    blend(buf, px, py, c, aa);
-                    if thick {
-                        blend(buf, px, py + 1, c, aa * 0.7);
-                        blend(buf, px, py - 1, c, aa * 0.35);
+                };
+                put(px, py, aa);
+                if thick {
+                    put(px, py + 1, aa * 0.85);
+                    put(px, py - 1, aa * 0.55);
+                    if hidpi {
+                        put(px, py + 2, aa * 0.4);
+                        put(px, py - 2, aa * 0.25);
                     }
                 }
             };
@@ -471,11 +475,13 @@ pub fn render_overlay_png(
                 color.b.saturating_add(45),
                 255,
             );
-            for dy in -4..=4 {
-                for dx in -4..=4 {
+            let rad = if hidpi { 5.5_f64 } else { 3.6_f64 };
+            let span = rad.ceil() as isize;
+            for dy in -span..=span {
+                for dx in -span..=span {
                     let d = ((dx * dx + dy * dy) as f64).sqrt();
-                    if d <= 3.6 {
-                        let a = if d <= 2.4 { 1.0 } else { (3.6 - d) / 1.2 };
+                    if d <= rad {
+                        let a = if d <= rad - 1.2 { 1.0 } else { (rad - d) / 1.2 };
                         blend(
                             &mut buf,
                             lx.round() as isize + dx,
@@ -639,6 +645,50 @@ fn encode_png(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
     png_chunk(b"IDAT", &compressed, &mut out);
     png_chunk(b"IEND", &[], &mut out);
     out
+}
+
+/// Pick the best matching artifact index in `candidates` for a given `target` filename
+/// (e.g. matching `-self.mp4` or `-pusher.mp4` across two runs with different step numbers).
+pub fn best_matching_artifact(target: &str, candidates: &[String]) -> usize {
+    if candidates.is_empty() {
+        return 0;
+    }
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_ascii_digit())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let t_norm = norm(target);
+    let t_tail = target
+        .rsplit(['-', '_'])
+        .next()
+        .unwrap_or(target)
+        .to_ascii_lowercase();
+    let mut best_i = 0;
+    let mut best_score = 0usize;
+    for (i, c) in candidates.iter().enumerate() {
+        let mut score = 0;
+        if c == target {
+            score += 100;
+        }
+        if norm(c) == t_norm {
+            score += 50;
+        }
+        if c.rsplit(['-', '_'])
+            .next()
+            .unwrap_or(c)
+            .to_ascii_lowercase()
+            == t_tail
+        {
+            score += 20;
+        }
+        if score > best_score {
+            best_score = score;
+            best_i = i;
+        }
+    }
+    best_i
 }
 
 #[cfg(test)]
