@@ -177,17 +177,6 @@ pub fn load_sys_metrics(dir: &Path) -> Result<Option<MetricTable>> {
     Ok(Some(table))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detects_current_pid_alive_and_zero_dead() {
-        assert!(pid_is_alive(u64::from(std::process::id())));
-        assert!(!pid_is_alive(0));
-    }
-}
-
 /// Load metrics for a run from either its cached `metrics.jsonl` (preferred while live) or `metrics.parquet`.
 pub fn load_cached_metrics(
     run_cache_dir: &Path,
@@ -213,4 +202,15 @@ pub fn load_cached_metrics(
         return read_metrics_parquet(&pq, step_col_override);
     }
     Ok(MetricTable::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_current_pid_alive_and_zero_dead() {
+        assert!(pid_is_alive(u64::from(std::process::id())));
+        assert!(!pid_is_alive(0));
+    }
 }
