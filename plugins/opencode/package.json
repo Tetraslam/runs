@@ -1,0 +1,15 @@
+{
+  "name": "opencode-runs-plugin",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "OpenCode TUI sidebar & panel plugin for runs (local-first ML/RL run cockpit)",
+  "exports": {
+    "./tui": "./src/tui.tsx"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "*",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  }
+}

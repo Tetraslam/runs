@@ -9,3 +9,7 @@ cargo test --workspace
 if [ -d python/runs_log ] && command -v uv >/dev/null 2>&1; then
   PYTHONPATH=python/runs_log uv run --with pytest pytest python/runs_log/tests -q
 fi
+
+if [ -d plugins/opencode ] && command -v bun >/dev/null 2>&1; then
+  (cd plugins/opencode && bun test)
+fi

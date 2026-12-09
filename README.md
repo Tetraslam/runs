@@ -13,6 +13,7 @@ See [SPEC.md](SPEC.md) for the full contract.
 - `crates/runs-daemon` (`runsd`) — local Axum HTTP + SSE daemon on `127.0.0.1:4730`, background sync with circuit breakers, built-in + custom-script watchers, `eventsd` / `ntfy` / webhook alert sinks.
 - `crates/runs-cli` (`runs`) — agent-first CLI (`--json` everywhere) with daemon client and seamless offline local-directory fallback.
 - `python/runs_log` — optional ~120-line zero-dep Python writer for `config.json`, `meta.json`, `metrics.jsonl`, and `sys.jsonl`.
+- `plugins/opencode` — OpenCode V2 TUI plugin (`sidebar.content` live chart widget + `/runs` interactive `session.panel` with Kitty pixel, quadrant-block, Braille, and sparkline modes plus inline video contact sheets).
 
 ## Stack
 
