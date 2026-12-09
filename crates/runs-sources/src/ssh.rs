@@ -122,8 +122,16 @@ for cur, dirs, files in os.walk(root):
         if os.path.isfile(mp):
             try:
                 m = json.load(open(mp))
-                if "status" in m: status = str(m["status"])
-                elif "pid" in m and os.path.exists("/proc/" + str(m["pid"])): status = "running"
+                if "status" in m:
+                    status = str(m["status"])
+                elif "pid" in m:
+                    try:
+                        os.kill(int(m["pid"]), 0)
+                        status = "running"
+                    except PermissionError:
+                        status = "running"
+                    except (ProcessLookupError, OSError, ValueError):
+                        pass
             except Exception:
                 pass
         runs.append({{"relpath": rel, "name": os.path.basename(cur), "status": status, "files": flist}})

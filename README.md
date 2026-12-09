@@ -26,7 +26,25 @@ No cloud account, no training-loop SDK, no vendor lock-in. Any directory contain
 
 If you want a zero-dependency Python helper that writes these files (plus background `nvidia-smi` telemetry), see [`python/runs_log`](python/runs_log).
 
-## Build and quickstart
+## Install and quickstart
+
+### Prebuilt binaries (Linux x86_64 and macOS Apple Silicon)
+
+Download the latest release tarball with `curl` (using `curl` avoids macOS Gatekeeper browser quarantine; if you download via a browser on macOS, run `xattr -d com.apple.quarantine runs runsd`):
+
+```sh
+# macOS (Apple Silicon)
+curl -fsSL https://github.com/Tetraslam/runs/releases/download/v0.1.0/runs-v0.1.0-aarch64-apple-darwin.tar.gz | tar -xz
+mkdir -p ~/.local/bin && install -m 755 runs-v0.1.0-aarch64-apple-darwin/runs runs-v0.1.0-aarch64-apple-darwin/runsd ~/.local/bin/
+
+# Linux (x86_64)
+curl -fsSL https://github.com/Tetraslam/runs/releases/download/v0.1.0/runs-v0.1.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+mkdir -p ~/.local/bin && install -m 755 runs-v0.1.0-x86_64-unknown-linux-gnu/runs runs-v0.1.0-x86_64-unknown-linux-gnu/runsd ~/.local/bin/
+```
+
+Install `ffmpeg` (`brew install ffmpeg` on macOS) if you want video contact sheets or live `VideoView` playback in `runs tui`.
+
+### Build from source
 
 Requires Rust (edition 2024), Node 22 + `pnpm` (for the embedded Web UI), and `ffmpeg` on `PATH` if you use video contact sheets or TUI video playback.
 

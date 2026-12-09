@@ -121,6 +121,31 @@ pub fn load_local_run_dir(
     ))
 }
 
+fn pid_is_alive(pid: u64) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Path::new("/proc").join(pid.to_string()).exists()
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 pub fn detect_local_status(dir: &Path) -> RunStatus {
     let meta_path = dir.join("meta.json");
     if let Ok(raw) = std::fs::read_to_string(&meta_path)
@@ -130,8 +155,7 @@ pub fn detect_local_status(dir: &Path) -> RunStatus {
             return RunStatus::parse(status);
         }
         if let Some(pid) = val.get("pid").and_then(|p| p.as_u64()) {
-            let proc_path = Path::new("/proc").join(pid.to_string());
-            if proc_path.exists() {
+            if pid_is_alive(pid) {
                 return RunStatus::Running;
             }
             return RunStatus::Stopped;
@@ -151,6 +175,17 @@ pub fn load_sys_metrics(dir: &Path) -> Result<Option<MetricTable>> {
         return Ok(None);
     }
     Ok(Some(table))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_current_pid_alive_and_zero_dead() {
+        assert!(pid_is_alive(u64::from(std::process::id())));
+        assert!(!pid_is_alive(0));
+    }
 }
 
 /// Load metrics for a run from either its cached `metrics.jsonl` (preferred while live) or `metrics.parquet`.
