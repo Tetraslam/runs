@@ -1,5 +1,5 @@
 import { Check, MagnifyingGlass, X } from "@phosphor-icons/react"
-import { useMemo, useRef } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { formatAge, type RunRecord } from "../api"
 import { useRunsStore } from "../store"
 
@@ -43,6 +43,14 @@ export function RunRail({
 }: RunRailProps) {
   const { runs, sources, ensureSeries, ensureDetail } = useRunsStore()
   const lastClickedIdx = useRef<number | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+
+  const primarySelectedId = selectedIds[0] ?? null
+  useEffect(() => {
+    if (!primarySelectedId || !listRef.current) return
+    const el = listRef.current.querySelector<HTMLElement>(`[data-run-id="${CSS.escape(primarySelectedId)}"]`)
+    el?.scrollIntoView({ block: "nearest" })
+  }, [primarySelectedId])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -185,7 +193,7 @@ export function RunRail({
       </div>
 
       {/* Run list */}
-      <div className="flex-1 overflow-y-auto py-1">
+      <div ref={listRef} className="flex-1 overflow-y-auto py-1">
         {filtered.length === 0 ? (
           <div className="px-3 py-6 text-center text-[12px] text-[var(--ink-muted)]">no matching runs</div>
         ) : (
@@ -197,6 +205,7 @@ export function RunRail({
             return (
               <div
                 key={run.id}
+                data-run-id={run.id}
                 role="option"
                 aria-selected={selected}
                 tabIndex={0}
