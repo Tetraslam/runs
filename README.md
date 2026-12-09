@@ -3,78 +3,41 @@
 [![CI](https://github.com/Tetraslam/runs/actions/workflows/ci.yml/badge.svg)](https://github.com/Tetraslam/runs/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Local-first, zero-SDK cockpit for ML and RL training runs — written in Rust. Point it at any directory with `metrics.jsonl`, `metrics.parquet`, or `config.json` across local disks, Modal volumes, SSH/Tailscale nodes, S3/Tigris buckets, or custom plugins.
+Local-first, zero-SDK cockpit for ML and RL training runs, written in Rust. Point it at any directory with `metrics.jsonl`, `metrics.parquet`, or `config.json` across local disks, Modal volumes, SSH/Tailscale, AWS S3 / Tigris, or custom JSON-RPC plugins.
 
-![runs tui displaying 1:1 Retina multi-run overlay charts in Ghostty](docs/screenshots/tui-charts.png)
+![runs tui Retina multi-run charts](docs/screenshots/tui-charts.png)
 
-## Interfaces
+## Surfaces
 
-One local daemon (`runsd` on `127.0.0.1:4730`) powers four surfaces:
+One local daemon (`runsd` on `127.0.0.1:4730`) drives everything:
 
-- **Terminal cockpit (`runs tui`)** — 1:1 Retina Kitty charts (`ImageView`) with Braille fallback, full keyboard navigation (`Tab`/`Shift+Tab` views, `j`/`k` runs, `Space` overlay, `o`/`Enter` solo, `h`/`l` metrics, `e` EMA, `L` log-Y, `z` zoom), and live side-by-side `.mp4` rollout playback (`VideoView`, auto-paired across runs, `c` for `ffmpeg` contact sheets):
+- **Terminal UI (`runs tui`)** — 1:1 Retina Kitty charts, Braille fallback, config diff, and live side-by-side `.mp4` rollout video playback inside Ghostty/Kitty/WezTerm:
 
-  ![runs tui playing side-by-side robot rollout videos inside Ghostty](docs/screenshots/tui-video.png)
+  ![runs tui live side-by-side video playback](docs/screenshots/tui-video.png)
 
-- **OpenCode plugin (`plugins/opencode`)** — live `/runs` (`alt+r`) panel and opt-in sidebar chart widget (`/runs on`, off by default) right inside [OpenCode](https://opencode.ai):
+- **OpenCode plugin (`plugins/opencode`)** — `/runs` panel and opt-in sidebar chart (`/runs on`, off by default):
 
-  <img alt="OpenCode sidebar Runs widget rendering a live Kitty pixel chart" src="docs/screenshots/opencode-sidebar.png" width="380">
+  <img alt="OpenCode sidebar Runs chart widget" src="docs/screenshots/opencode-sidebar.png" width="360">
 
-- **Agent-first CLI (`runs`)** — `--json` everywhere, offline local-folder support (`runs show ./path/to/run`), LTTB sparklines, config/metric diffs, `ffmpeg` contact sheets, SQL over `index.db`, and a ready-to-use agent skill ([`skill/runs/SKILL.md`](skill/runs/SKILL.md)).
-
-- **Embedded Web UI (`runs ui`)** — compiled straight into `runsd`. Tufte light/dark themes, multi-run `uPlot` overlays, `sys.jsonl` GPU telemetry, diff, SQL console, and synchronized side-by-side video comparison.
+- **CLI (`runs`)** — `--json` everywhere, works offline on local run directories, includes [`skill/runs/SKILL.md`](skill/runs/SKILL.md) for coding agents.
+- **Web UI (`runs ui`)** — embedded in `runsd` with Tufte light/dark charts, GPU telemetry (`sys.jsonl`), diff, SQL, and synced side-by-side video.
 
   <details>
-  <summary>Web UI screenshots (light/dark charts + side-by-side media)</summary>
+  <summary>Web UI screenshots</summary>
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web-charts-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/web-charts-light.png">
-    <img alt="runs web UI comparing two RL training runs" src="docs/screenshots/web-charts-light.png">
+    <img alt="runs web UI" src="docs/screenshots/web-charts-light.png">
   </picture>
 
-  ![runs web UI side-by-side Compare Media view](docs/screenshots/web-media-compare.png)
+  ![runs web UI Compare Media](docs/screenshots/web-media-compare.png)
 
   </details>
 
-## Supported storage & zero-SDK contract
+## Install
 
-No cloud account or training-loop SDK. Drop `metrics.jsonl` (or `metrics.parquet`), `config.json`/`.toml`/`.yaml`, optional `meta.json`, optional `sys.jsonl` (GPU telemetry), and any `.mp4`/`.png` artifacts into a run directory. (Need a tiny zero-dep Python writer? See [`python/runs_log`](python/runs_log).)
-
-| Backend | How it syncs |
-| --- | --- |
-| **Local disk** (`local`) | Live-tailed via `inotify` / `FSEvents` |
-| **Modal volumes** (`modal`) | Directory-cached `modal volume ls` + byte-range downloads |
-| **SSH / Tailscale** (`ssh`) | Multiplexed OpenSSH `ControlMaster` |
-| **AWS S3 & Tigris** (`s3`) | `object_store` byte-range tailing (supports custom endpoints like `https://t3.storage.dev`) |
-| **Custom plugins** (`plugin`) | Any executable speaking JSON-RPC over stdio |
-
-```toml
-[[sources]]
-name = "local"
-kind = "local"
-path = "~/experiments/runs"
-
-[[sources]]
-name = "modal"
-kind = "modal"
-volume = "my-runs"
-
-[[sources]]
-name = "gpu-box"
-kind = "ssh"
-host = "gpu-node"
-path = "/data/runs"
-
-[[sources]]
-name = "bucket"
-kind = "s3"
-bucket = "my-runs"
-prefix = "experiments/"
-```
-
-## Install & quickstart
-
-Prebuilt binaries for **macOS (Apple Silicon)** and **Linux (x86_64)** (`curl` avoids macOS Gatekeeper browser quarantine; if downloaded via a browser, run `xattr -d com.apple.quarantine runs runsd`):
+Prebuilt binaries for macOS (Apple Silicon) and Linux (`x86_64`). Using `curl` avoids macOS Gatekeeper quarantine (`ffmpeg` optional, for video & contact sheets):
 
 ```sh
 # macOS (Apple Silicon)
@@ -86,53 +49,38 @@ curl -fsSL https://github.com/Tetraslam/runs/releases/download/v0.1.0/runs-v0.1.
 mkdir -p ~/.local/bin && install -m 755 runs-v0.1.0-x86_64-unknown-linux-gnu/runs runs-v0.1.0-x86_64-unknown-linux-gnu/runsd ~/.local/bin/
 ```
 
-Install `ffmpeg` (`brew install ffmpeg` on macOS) for video contact sheets and live TUI video playback.
-
 ```sh
-runs init                                              # write starter config.toml
-runsd                                                  # start daemon on 127.0.0.1:4730
-runs tui                                               # open terminal cockpit (or `runs ui` for web)
+runs init && runsd &
+runs tui        # or `runs ui`
 ```
 
-## CLI cheatsheet
+## CLI
 
 ```sh
-runs ls --status running                               # list/filter runs (add `--json` before subcommand)
-runs show mini2-clean                                  # latest metrics, config, artifacts, alerts
-runs series mini2-clean hits_per_point,faults --spark  # downsampled curves + sparklines (`--sys` for GPU)
-runs diff mini2-league:4800 mini2-clean                # config diff + step-matched metric deltas
-runs media mini2-clean watch-2000-self.mp4 --sheet     # generate cached ffmpeg contact sheet PNG
-runs sql "SELECT id, last_step FROM runs ORDER BY updated_at DESC LIMIT 10"
+runs ls --status running                        # list runs (`runs --json ...` for scripts/agents)
+runs show ./path/to/run                         # metrics, config, artifacts (works offline too)
+runs series run-a loss,reward --spark           # terminal sparklines (`--sys` for sys.jsonl GPU)
+runs diff run-a:4800 run-b                      # config diff + step-matched metric deltas
+runs media run-a rollout.mp4 --sheet            # cached ffmpeg contact sheet PNG
+runs sql "SELECT id, last_step FROM runs LIMIT 10"
 ```
 
-## Watchers, alerts & remote access
+## Storage, contract & alerts
 
-- **Watchers**: built-in `nan`, `stalled`, `finished`, and `crashed` detectors plus executable script watchers (stdin JSON in, alert JSON out — no DSL), dispatching to `eventsd`, `ntfy`, or webhooks.
-- **Phone / laptop access**: `runsd` binds to `127.0.0.1:4730`; expose privately over HTTPS on your tailnet with `tailscale serve --bg http://127.0.0.1:4730`.
+- **Zero-SDK files**: `metrics.jsonl` (or `metrics.parquet`), `config.json`/`.toml`/`.yaml`, optional `meta.json` & `sys.jsonl`, and any `.mp4`/`.png` artifacts. Optional zero-dep Python writer in [`python/runs_log`](python/runs_log).
+- **Backends**: `local` (`inotify`/`FSEvents`), `modal` (Modal volumes), `ssh` (OpenSSH `ControlMaster`), `s3` (AWS S3 & Tigris byte-range tailing), and stdio JSON-RPC `plugin`.
+- **Alerts & Tailscale**: built-in (`nan`, `stalled`, `finished`, `crashed`) + executable script watchers to `eventsd`, `ntfy`, or webhooks. Private HTTPS from your phone via `tailscale serve --bg http://127.0.0.1:4730`.
 
 <details>
-<summary>Build from source &amp; architecture</summary>
-
-Requires Rust (edition 2024) and Node 22 + `pnpm` for the embedded Web UI:
+<summary>Build from source &amp; spec</summary>
 
 ```sh
 git clone https://github.com/Tetraslam/runs.git && cd runs
 (cd web && pnpm install && pnpm run build)
 ./scripts/fetch-opentui.sh
-cargo build --release --bin runs --bin runsd
+cargo build --release --bin runs --bin runsd    # add `--no-default-features` per crate for headless
 ```
 
-For headless servers (`--no-default-features` skips Web UI and OpenTUI):
-
-```sh
-cargo build --release -p runs-daemon --no-default-features
-cargo build --release -p runs-cli --no-default-features
-```
-
-See [SPEC.md](SPEC.md) for the HTTP/SSE API, plugin protocol, and workspace layout. Run `./scripts/check` for the full verification suite.
+Full architecture, config schema, and API contract: [SPEC.md](SPEC.md). License: [MIT](LICENSE).
 
 </details>
-
-## License
-
-[MIT](LICENSE)
