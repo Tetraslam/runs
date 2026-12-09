@@ -258,6 +258,40 @@ export default Plugin.define({
       })
     }
 
+    const openHelp = () => {
+      context.ui.dialog.show(() => (
+        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} gap={1}>
+          <text fg={context.theme.text.base}>
+            <b>runs · shortcuts</b>
+          </text>
+          <box flexDirection="column">
+            <text fg={context.theme.text.muted}>
+              <b>from anywhere (composer):</b>
+            </text>
+            <text fg={context.theme.text.base}>  alt+[  /  alt+]            prev / next metric</text>
+            <text fg={context.theme.text.base}>  alt+shift+[ / alt+shift+]  prev / next run</text>
+            <text fg={context.theme.text.base}>  alt+m                      cycle render mode (px / blk / brl / spk)</text>
+            <text fg={context.theme.text.base}>  alt+r  or  /runs           open full Runs panel</text>
+            <text fg={context.theme.text.base}>  /runs pick | metric | sync | media | help</text>
+          </box>
+          <box flexDirection="column">
+            <text fg={context.theme.text.muted}>
+              <b>inside the Runs panel:</b>
+            </text>
+            <text fg={context.theme.text.base}>  ← / →                      prev / next metric</text>
+            <text fg={context.theme.text.base}>  ↑ / ↓                      prev / next run</text>
+            <text fg={context.theme.text.base}>  m                          cycle render mode</text>
+            <text fg={context.theme.text.base}>  v                          view video contact sheet</text>
+            <text fg={context.theme.text.base}>  p                          pin / auto-follow run</text>
+            <text fg={context.theme.text.base}>  s                          sync all runsd sources</text>
+            <text fg={context.theme.text.base}>  f                          toggle fullscreen</text>
+            <text fg={context.theme.text.base}>  ?  /  esc                  shortcuts / close</text>
+          </box>
+          <text fg={context.theme.text.muted}>esc to close</text>
+        </box>
+      ))
+    }
+
     const openMediaSheet = async () => {
       const d = detail()
       if (!d) return
@@ -453,6 +487,9 @@ export default Plugin.define({
                 <text fg={plugin.theme.text.muted} onMouseUp={cycleMode}>
                   [{MODE_BADGE[saved.mode]}]
                 </text>
+                <text fg={plugin.theme.text.muted} onMouseUp={openHelp}>
+                  ?
+                </text>
                 <text fg={plugin.theme.text.muted} onMouseUp={() => context.ui.panel.open(PANEL_NAME)}>
                   ⤢
                 </text>
@@ -566,6 +603,7 @@ export default Plugin.define({
             },
           },
           { id: "runs.panel.fullscreen", title: "Toggle fullscreen", bind: "f", run: () => props.panel.toggleFullscreen() },
+          { id: "runs.panel.help", title: "Show shortcuts", bind: ["?", "shift+/"], run: openHelp },
           {
             id: "runs.panel.close",
             title: "Close runs panel",
@@ -590,6 +628,7 @@ export default Plugin.define({
           "runs.panel.media",
           "runs.panel.sync",
           "runs.panel.fullscreen",
+          "runs.panel.help",
           "runs.panel.close",
         ],
       }))
@@ -691,6 +730,10 @@ export default Plugin.define({
           slash: { name: "runs", arguments: true },
           run: (arg?: string) => {
             const sub = (arg ?? "").trim().toLowerCase()
+            if (sub === "help" || sub === "?") {
+              openHelp()
+              return
+            }
             if (sub === "mode") {
               cycleMode()
               return
@@ -763,6 +806,13 @@ export default Plugin.define({
           palette: true,
           slash: { name: "runs-pick" },
           run: () => void openRunPicker(),
+        },
+        {
+          id: "runs.help",
+          title: "Runs: show shortcuts",
+          group: "Runs",
+          palette: true,
+          run: openHelp,
         },
       ],
       bindings: [
