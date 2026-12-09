@@ -44,6 +44,13 @@ export function RunRail({
   const { runs, sources, ensureSeries, ensureDetail } = useRunsStore()
   const lastClickedIdx = useRef<number | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const hoverTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current)
+    }
+  }, [])
 
   const primarySelectedId = selectedIds[0] ?? null
   useEffect(() => {
@@ -210,8 +217,17 @@ export function RunRail({
                 aria-selected={selected}
                 tabIndex={0}
                 onMouseEnter={() => {
-                  ensureSeries(run.id)
-                  ensureDetail(run.id)
+                  if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current)
+                  hoverTimerRef.current = window.setTimeout(() => {
+                    ensureSeries(run.id)
+                    ensureDetail(run.id)
+                  }, 160)
+                }}
+                onMouseLeave={() => {
+                  if (hoverTimerRef.current !== null) {
+                    window.clearTimeout(hoverTimerRef.current)
+                    hoverTimerRef.current = null
+                  }
                 }}
                 onClick={(e) => handleRowClick(run, idx, e)}
                 onKeyDown={(e) => {

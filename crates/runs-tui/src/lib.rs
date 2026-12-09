@@ -82,9 +82,13 @@ struct State {
     filter_mode: FilterMode,
 
     series: HashMap<String, SeriesPayload>,
+    series_version: u64,
     details: HashMap<String, RunDetail>,
     diff: Option<DiffReport>,
     diff_pair: Option<(String, String)>,
+
+    charts_cache_key: String,
+    rail_cache_key: String,
 
     media_compare: bool,
     media_sheet: bool,
@@ -115,9 +119,12 @@ impl Default for State {
             metric_filter: String::new(),
             filter_mode: FilterMode::None,
             series: HashMap::new(),
+            series_version: 0,
             details: HashMap::new(),
             diff: None,
             diff_pair: None,
+            charts_cache_key: String::new(),
+            rail_cache_key: String::new(),
             media_compare: true,
             media_sheet: false,
             media_slots: [MediaSlotState::default(), MediaSlotState::default()],
@@ -581,6 +588,7 @@ pub fn build_ui(app: &App, net_tx: Option<mpsc::UnboundedSender<NetCmd>>) {
                     }
                     UiMsg::Series(payload) => {
                         st.series.insert(payload.run_id.clone(), payload);
+                        st.series_version = st.series_version.wrapping_add(1);
                     }
                     UiMsg::Detail(detail) => {
                         st.details.insert(detail.run.id.clone(), *detail);
@@ -978,40 +986,55 @@ fn redraw(
         st.cursor = filt_runs.len() - 1;
     }
 
-    w.rail_rows_box.clear();
-    let palette = if st.dark { &DARK_SERIES } else { &LIGHT_SERIES };
-    let mut focused_row: Option<Text> = None;
-    for (idx, r) in filt_runs.iter().enumerate() {
-        let sel_idx = st.selected.iter().position(|id| id == &r.id);
-        let mark = match sel_idx {
-            Some(i) => format!("[{}]", i + 1),
-            None => "   ".to_string(),
-        };
-        let ptr = if idx == st.cursor { ">" } else { " " };
-        let step_s = r
-            .last_step
-            .map(|v| format!("{v:.0}"))
-            .unwrap_or_else(|| "—".into());
-        let tag = match r.status {
-            RunStatus::Running => " live",
-            RunStatus::Failed => " err",
-            _ => "",
-        };
-        let name_cut: String = r.name.chars().take(15).collect();
-        let line = format!("{ptr}{mark} {name_cut:<15} {step_s:>6}{tag}");
-        let row_widget = Text::new(app, line);
-        if let Some(si) = sel_idx {
-            let c = palette[si % palette.len()];
-            row_widget.fg(Color::rgb(c.r, c.g, c.b));
+    let rail_key = format!(
+        "{}|{}|{:?}|{}|{}",
+        st.cursor,
+        st.dark,
+        st.selected,
+        st.run_filter,
+        filt_runs
+            .iter()
+            .map(|r| format!("{}:{:?}:{}", r.id, r.last_step, r.status))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    if st.rail_cache_key != rail_key {
+        st.rail_cache_key = rail_key;
+        w.rail_rows_box.clear();
+        let palette = if st.dark { &DARK_SERIES } else { &LIGHT_SERIES };
+        let mut focused_row: Option<Text> = None;
+        for (idx, r) in filt_runs.iter().enumerate() {
+            let sel_idx = st.selected.iter().position(|id| id == &r.id);
+            let mark = match sel_idx {
+                Some(i) => format!("[{}]", i + 1),
+                None => "   ".to_string(),
+            };
+            let ptr = if idx == st.cursor { ">" } else { " " };
+            let step_s = r
+                .last_step
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| "—".into());
+            let tag = match r.status {
+                RunStatus::Running => " live",
+                RunStatus::Failed => " err",
+                _ => "",
+            };
+            let name_cut: String = r.name.chars().take(15).collect();
+            let line = format!("{ptr}{mark} {name_cut:<15} {step_s:>6}{tag}");
+            let row_widget = Text::new(app, line);
+            if let Some(si) = sel_idx {
+                let c = palette[si % palette.len()];
+                row_widget.fg(Color::rgb(c.r, c.g, c.b));
+            }
+            if idx == st.cursor {
+                row_widget.bold();
+                focused_row = Some(row_widget.clone());
+            }
+            w.rail_rows_box.add(&row_widget);
         }
-        if idx == st.cursor {
-            row_widget.bold();
-            focused_row = Some(row_widget.clone());
+        if let Some(target) = focused_row {
+            w.rail_scroll.scroll_into_view(&target);
         }
-        w.rail_rows_box.add(&row_widget);
-    }
-    if let Some(target) = focused_row {
-        w.rail_scroll.scroll_into_view(&target);
     }
 
     // Ensure active runs have cached series & details fetched from runsd
@@ -1092,53 +1115,75 @@ fn redraw(
             let braille_mode = st.braille;
             let zoom_single = st.zoom_single;
 
-            for (i, slot) in w.chart_slots.iter().enumerate() {
-                if i >= per_page || i >= page_metrics.len() {
-                    slot.card.visible(false);
-                    continue;
-                }
-                slot.card.visible(true);
-                let m = &page_metrics[i];
-                slot.title.set_text(m.clone());
+            let (pw0, ph0) = if !braille_mode {
+                chart_pixel_size(app, &w.chart_slots[0].image, zoom_single)
+            } else {
+                (0, 0)
+            };
+            let charts_key = format!(
+                "{:?}|{:?}|{}|{}|{}|{}|{}|{}|{}x{}",
+                active_ids,
+                page_metrics,
+                st.series_version,
+                st.ema_idx,
+                log_scale,
+                dark,
+                braille_mode,
+                zoom_single,
+                pw0,
+                ph0
+            );
+            if st.charts_cache_key != charts_key {
+                st.charts_cache_key = charts_key;
 
-                let mut vals = Vec::new();
-                for (oi, id) in active_ids.iter().enumerate() {
-                    let v = st
-                        .runs
-                        .iter()
-                        .find(|r| &r.id == id)
-                        .and_then(|r| r.latest_metrics.get(m))
-                        .map(|s| s.last_val);
-                    vals.push(format!("[{}]{}", oi + 1, format_num(v)));
-                }
-                slot.values.set_text(vals.join(" "));
+                for (i, slot) in w.chart_slots.iter().enumerate() {
+                    if i >= per_page || i >= page_metrics.len() {
+                        slot.card.visible(false);
+                        continue;
+                    }
+                    slot.card.visible(true);
+                    let m = &page_metrics[i];
+                    slot.title.set_text(m.clone());
 
-                if braille_mode {
-                    slot.image.visible(false);
-                    slot.braille.visible(true);
-                    let r = slot.card.rect();
-                    let cols = if r.width > 6.0 {
-                        (r.width - 4.0) as usize
-                    } else if zoom_single {
-                        76
+                    let mut vals = Vec::new();
+                    for (oi, id) in active_ids.iter().enumerate() {
+                        let v = st
+                            .runs
+                            .iter()
+                            .find(|r| &r.id == id)
+                            .and_then(|r| r.latest_metrics.get(m))
+                            .map(|s| s.last_val);
+                        vals.push(format!("[{}]{}", oi + 1, format_num(v)));
+                    }
+                    slot.values.set_text(vals.join(" "));
+
+                    if braille_mode {
+                        slot.image.visible(false);
+                        slot.braille.visible(true);
+                        let r = slot.card.rect();
+                        let cols = if r.width > 6.0 {
+                            (r.width - 4.0) as usize
+                        } else if zoom_single {
+                            76
+                        } else {
+                            38
+                        };
+                        let rows = if r.height > 4.0 {
+                            (r.height - 3.0) as usize
+                        } else if zoom_single {
+                            18
+                        } else {
+                            8
+                        };
+                        let lines = render_braille(m, &overlays, cols, rows, ema, log_scale);
+                        slot.braille.set_text(lines.join("\n"));
                     } else {
-                        38
-                    };
-                    let rows = if r.height > 4.0 {
-                        (r.height - 3.0) as usize
-                    } else if zoom_single {
-                        18
-                    } else {
-                        8
-                    };
-                    let lines = render_braille(m, &overlays, cols, rows, ema, log_scale);
-                    slot.braille.set_text(lines.join("\n"));
-                } else {
-                    slot.braille.visible(false);
-                    slot.image.visible(true);
-                    let (pw, ph) = chart_pixel_size(app, &slot.image, zoom_single);
-                    let png = render_overlay_png(m, &overlays, pw, ph, ema, log_scale, dark);
-                    let _ = slot.image.load(&png);
+                        slot.braille.visible(false);
+                        slot.image.visible(true);
+                        let (pw, ph) = chart_pixel_size(app, &slot.image, zoom_single);
+                        let png = render_overlay_png(m, &overlays, pw, ph, ema, log_scale, dark);
+                        let _ = slot.image.load(&png);
+                    }
                 }
             }
         }

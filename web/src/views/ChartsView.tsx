@@ -1,7 +1,7 @@
 import { ArrowsCounterClockwise, MagnifyingGlass, X } from "@phosphor-icons/react"
 import { Slider, SliderControl, SliderIndicator, SliderThumb, SliderTrack } from "@ui-sdk/react/slider"
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { sortMetrics } from "../api"
 import { MetricPlot, type OverlayRun } from "../components/MetricPlot"
 import { SERIES_VARS } from "../components/RunRail"
@@ -45,7 +45,13 @@ export function ChartsView({
     }
   }, [selectedIds, ensureSeries])
 
+  // Key only on the selected runs' actual payload versions so prefetching an unselected run
+  // on hover NEVER rebuilds any uPlot instance.
+  const seriesRef = useRef(seriesCache)
+  seriesRef.current = seriesCache
+  const selectedPayloadsKey = selectedIds.map((id) => `${id}:${seriesCache[id]?.total_rows ?? -1}`).join("|")
   const overlayRuns = useMemo<OverlayRun[]>(() => {
+    void selectedPayloadsKey
     const out: OverlayRun[] = []
     for (let idx = 0; idx < selectedIds.length; idx++) {
       const id = selectedIds[idx]
@@ -55,11 +61,11 @@ export function ChartsView({
         id: rec.id,
         name: rec.name,
         colorVar: SERIES_VARS[idx % SERIES_VARS.length],
-        payload: seriesCache[rec.id],
+        payload: seriesRef.current[rec.id],
       })
     }
     return out
-  }, [selectedIds, runs, seriesCache])
+  }, [selectedPayloadsKey, selectedIds, runs])
 
   const allMetrics = useMemo(() => {
     const names = new Set<string>()
