@@ -126,6 +126,8 @@ enum Cmd {
         #[arg(long)]
         no_open: bool,
     },
+    /// Launch the interactive OpenTUI terminal cockpit (requires --features tui)
+    Tui,
     /// List or acknowledge watcher alerts
     Alerts {
         #[arg(long)]
@@ -828,6 +830,19 @@ async fn main() -> Result<()> {
                     };
                     let _ = std::process::Command::new(opener).arg(&url).spawn();
                 }
+            }
+        }
+
+        Cmd::Tui => {
+            #[cfg(feature = "tui")]
+            {
+                runs_tui::run_tui(cli.daemon.clone())?;
+            }
+            #[cfg(not(feature = "tui"))]
+            {
+                bail!(
+                    "runs was compiled without the `tui` feature (rebuild with `--features tui`)"
+                );
             }
         }
 

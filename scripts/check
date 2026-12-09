@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check -p runs-daemon --no-default-features
+cargo check -p runs-cli --no-default-features
 cargo test --workspace
 
 if [ -d python/runs_log ] && command -v uv >/dev/null 2>&1; then

@@ -4,6 +4,7 @@ members = [
     "crates/runs-core",
     "crates/runs-sources",
     "crates/runs-daemon",
+    "crates/runs-tui",
     "crates/runs-cli",
 ]
 
@@ -25,10 +26,12 @@ bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
+flate2 = "1.1"
 futures-util = "0.3"
 mime_guess = "2.0"
 notify = "8"
 object_store = { version = "0.14", features = ["aws"] }
+opentui = { version = "0.9.17", features = ["tokio"] }
 parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
