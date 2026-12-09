@@ -121,6 +121,11 @@ enum Cmd {
     },
     /// Request stopping a live run on its compute backend
     Stop { run: String },
+    /// Open the embedded Web UI in the default browser (or print URL with --no-open)
+    Ui {
+        #[arg(long)]
+        no_open: bool,
+    },
     /// List or acknowledge watcher alerts
     Alerts {
         #[arg(long)]
@@ -807,6 +812,23 @@ async fn main() -> Result<()> {
             );
             let v: Value = post_json(&client, &url, None).await?;
             println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+
+        Cmd::Ui { no_open } => {
+            let url = cli.daemon.trim_end_matches('/').to_string();
+            if cli.json {
+                println!("{}", json!({ "url": url }));
+            } else {
+                println!("{url}");
+                if !no_open {
+                    let opener = if cfg!(target_os = "macos") {
+                        "open"
+                    } else {
+                        "xdg-open"
+                    };
+                    let _ = std::process::Command::new(opener).arg(&url).spawn();
+                }
+            }
         }
 
         Cmd::Alerts { all, run, ack } => {

@@ -22,7 +22,11 @@ use tokio_stream::wrappers::BroadcastStream;
 use tower_http::cors::CorsLayer;
 
 pub fn build_router(state: Arc<DaemonState>) -> Router {
-    Router::new()
+    build_router_with_ui(state, true)
+}
+
+pub fn build_router_with_ui(state: Arc<DaemonState>, serve_ui: bool) -> Router {
+    let router = Router::new()
         .route("/api/health", get(health))
         .route("/api/sources", get(list_sources))
         .route("/api/sources/{name}/sync", post(trigger_sync))
@@ -39,7 +43,62 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/api/sql", post(run_sql))
         .route("/api/events", get(sse_events))
         .layer(CorsLayer::permissive())
-        .with_state(state)
+        .with_state(state);
+
+    #[cfg(feature = "web")]
+    if serve_ui {
+        return router.fallback(serve_web_asset);
+    }
+
+    let _ = serve_ui;
+    router
+}
+
+#[cfg(feature = "web")]
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../web/dist"]
+struct WebAssets;
+
+#[cfg(feature = "web")]
+async fn serve_web_asset(uri: axum::http::Uri) -> Response {
+    let raw = uri.path().trim_start_matches('/');
+    let path = if raw.is_empty() { "index.html" } else { raw };
+
+    let asset = WebAssets::get(path).or_else(|| {
+        // SPA fallback for client-side routes, never swallow /api/*
+        if raw.starts_with("api/") {
+            None
+        } else {
+            WebAssets::get("index.html")
+        }
+    });
+
+    match asset {
+        Some(content) => {
+            let mime = mime_guess::from_path(if WebAssets::get(path).is_some() {
+                path
+            } else {
+                "index.html"
+            })
+            .first_or_octet_stream()
+            .to_string();
+            let cache = if path.starts_with("assets/") {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            };
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::CACHE_CONTROL, cache.to_string()),
+                ],
+                content.data.into_owned(),
+            )
+                .into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 fn api_err(code: StatusCode, msg: impl Into<String>) -> Response {

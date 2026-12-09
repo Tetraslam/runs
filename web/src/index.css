@@ -1,0 +1,123 @@
+@import "tailwindcss";
+@import "@regular-ppl/hitbox";
+@import "uplot/dist/uPlot.min.css";
+
+:root {
+  --canvas: #f8f8f5;
+  --rail: #f2f2ee;
+  --surface: #ffffff;
+  --surface-hover: #efefea;
+  --border: #e2e2dc;
+  --rule: #ecece7;
+
+  --ink: #141517;
+  --ink-secondary: #52555c;
+  --ink-muted: #7b7f88;
+
+  --accent: #c2410c;
+  --accent-soft: color-mix(in srgb, #c2410c 11%, transparent);
+
+  --status-running: #15803d;
+  --status-warn: #b45309;
+  --status-crit: #dc2626;
+
+  --series-0: #1d4ed8;
+  --series-1: #c2410c;
+  --series-2: #15803d;
+  --series-3: #7e22ce;
+  --series-4: #a16207;
+  --series-5: #0f766e;
+
+  --font-ui: "Inter Variable", system-ui, -apple-system, sans-serif;
+  --font-mono: "Commit Mono", ui-monospace, SFMono-Regular, monospace;
+  --ease-ui: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.dark {
+  --canvas: #121316;
+  --rail: #16171b;
+  --surface: #191b20;
+  --surface-hover: #21242b;
+  --border: #272a32;
+  --rule: #202229;
+
+  --ink: #e7e8ec;
+  --ink-secondary: #a2a7b4;
+  --ink-muted: #6d7280;
+
+  --accent: #ea580c;
+  --accent-soft: color-mix(in srgb, #ea580c 16%, transparent);
+
+  --status-running: #4ade80;
+  --status-warn: #f59e0b;
+  --status-crit: #f87171;
+
+  --series-0: #60a5fa;
+  --series-1: #fb923c;
+  --series-2: #4ade80;
+  --series-3: #c084fc;
+  --series-4: #facc15;
+  --series-5: #2dd4bf;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp uPlot overrides (Tufte: subordinate chrome, zero default box legend) */
+#root .uplot {
+  font-family: var(--font-mono);
+}
+#root .uplot .u-legend {
+  display: none;
+}
+#root .uplot .u-cursor-x,
+#root .uplot .u-cursor-y {
+  border-color: color-mix(in srgb, var(--ink-muted) 55%, transparent);
+}
+#root .uplot .u-select {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #root *,
+  #root *::before,
+  #root *::after {
+    transition-duration: 0.01ms;
+    animation-duration: 0.01ms;
+  }
+}

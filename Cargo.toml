@@ -26,11 +26,13 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 futures-util = "0.3"
+mime_guess = "2.0"
 notify = "8"
 object_store = { version = "0.14", features = ["aws"] }
 parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
+rust-embed = "8.14"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"

@@ -19,6 +19,10 @@ struct Args {
     /// Override data/cache directory
     #[arg(long)]
     data_dir: Option<PathBuf>,
+
+    /// Disable serving the embedded Web UI (API-only mode)
+    #[arg(long)]
+    no_ui: bool,
 }
 
 #[tokio::main]
@@ -43,7 +47,7 @@ async fn main() -> Result<()> {
     let state = DaemonState::new(cfg)?;
     sync::spawn_sync_loops(state.clone());
 
-    let router = api::build_router(state);
+    let router = api::build_router_with_ui(state, !args.no_ui);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!(bind = %bind, config = %cfg_path.display(), "runsd listening");
     axum::serve(listener, router).await?;

@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/store.tsx","./src/components/CommandPalette.tsx","./src/components/MetricPlot.tsx","./src/components/RunRail.tsx","./src/views/ChartsView.tsx","./src/views/DiffView.tsx","./src/views/MediaView.tsx","./src/views/SourcesAlertsView.tsx","./src/views/SqlView.tsx"],"version":"5.9.3"}

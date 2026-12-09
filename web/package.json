@@ -1,0 +1,39 @@
+{
+  "name": "runs-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.15.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "check": "biome check src && oxlint src && tsc --noEmit",
+    "fmt": "biome format --write src"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "latest",
+    "@fontsource/commit-mono": "latest",
+    "@phosphor-icons/react": "latest",
+    "@ui-sdk/core": "latest",
+    "@ui-sdk/react": "latest",
+    "cmdk": "latest",
+    "nuqs": "latest",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sonner": "latest",
+    "uplot": "latest",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "latest",
+    "@regular-ppl/hitbox": "0.1.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.4.0",
+    "oxlint": "latest",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.0.0"
+  }
+}
