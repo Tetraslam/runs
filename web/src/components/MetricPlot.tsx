@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import uPlot from "uplot"
 import { formatNum, type RestartMarker, type SeriesPayload } from "../api"
 
@@ -43,7 +43,7 @@ function applyEma(vals: Array<number | null>, alpha: number): Array<number | nul
   return out
 }
 
-export function MetricPlot({
+export const MetricPlot = memo(function MetricPlot({
   metric,
   runs,
   ema,
@@ -301,4 +301,4 @@ export function MetricPlot({
       </div>
     </div>
   )
-}
+})

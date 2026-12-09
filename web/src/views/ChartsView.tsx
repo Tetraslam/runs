@@ -18,6 +18,8 @@ interface ChartsViewProps {
   cols: number
   onCols: (n: number) => void
   dark: boolean
+  zoomResetKey: number
+  onZoomReset: () => void
 }
 
 export function ChartsView({
@@ -31,9 +33,10 @@ export function ChartsView({
   cols,
   onCols,
   dark,
+  zoomResetKey,
+  onZoomReset,
 }: ChartsViewProps) {
   const { runs, seriesCache, ensureSeries } = useRunsStore()
-  const [zoomResetKey, setZoomResetKey] = useState(0)
   const [showAllMetrics, setShowAllMetrics] = useState(false)
 
   useEffect(() => {
@@ -125,11 +128,12 @@ export function ChartsView({
           >
             <MagnifyingGlass size={12} className="text-[var(--ink-muted)]" />
             <input
+              data-runs-search="metrics"
               type="text"
               value={metricQuery}
               onChange={(e) => onMetricQuery(e.target.value)}
-              placeholder={`filter ${allMetrics.length} metrics…`}
-              className="w-36 bg-transparent text-[12px] text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
+              placeholder={`filter ${allMetrics.length} metrics… (f)`}
+              className="w-40 bg-transparent text-[12px] text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
             />
             {metricQuery && (
               <button
@@ -215,10 +219,10 @@ export function ChartsView({
 
           <button
             type="button"
-            onClick={() => setZoomResetKey((k) => k + 1)}
+            onClick={onZoomReset}
             className="relative hitbox hitbox-1 inline-flex items-center gap-1 rounded-[3px] border px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
             style={{ borderColor: "var(--border)" }}
-            title="Reset drag zoom across all charts"
+            title="Reset drag zoom across all charts (r)"
           >
             <ArrowsCounterClockwise size={11} />
             <span>reset</span>

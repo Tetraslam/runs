@@ -33,12 +33,14 @@ export function SourcesAlertsView() {
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-1.5 font-medium text-[13px] text-[var(--ink)]">
-                    <span
-                      className="inline-block h-2 w-2 rounded-full"
-                      style={{ background: s.ok ? "var(--status-running)" : "var(--status-crit)" }}
-                    />
+                  <div className="flex items-baseline gap-2 font-medium text-[13px] text-[var(--ink)]">
                     <span>{s.name}</span>
+                    <span
+                      className="font-mono-num text-[10px] font-semibold uppercase"
+                      style={{ color: s.ok ? "var(--ink-muted)" : "var(--status-crit)" }}
+                    >
+                      {s.ok ? "ok" : `err ×${s.consecutive_failures}`}
+                    </span>
                   </div>
                   <div className="font-mono-num text-[11px] text-[var(--ink-muted)]">
                     {s.kind} · {s.run_count} runs · synced {formatAge(s.last_sync_at)}

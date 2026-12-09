@@ -107,10 +107,11 @@ export function RunRail({
         >
           <MagnifyingGlass size={13} className="shrink-0 text-[var(--ink-muted)]" />
           <input
+            data-runs-search="runs"
             type="text"
             value={search}
             onChange={(e) => onSearch(e.target.value)}
-            placeholder="filter runs…"
+            placeholder="filter runs… (/)"
             className="w-full bg-transparent text-[12px] text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
           />
           {search && (
@@ -155,9 +156,9 @@ export function RunRail({
           <button
             type="button"
             onClick={() => onStatusFilter(statusFilter === "running" ? "" : "running")}
-            className={`rounded-[2px] px-1.5 py-0.5 text-[11px] transition-colors ${
+            className={`rounded-[2px] px-1.5 py-0.5 text-[11px] ${
               statusFilter === "running"
-                ? "bg-[var(--status-running)] text-white"
+                ? "bg-[var(--accent)] text-white"
                 : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
             }`}
           >
@@ -210,12 +211,13 @@ export function RunRail({
                     handleRowClick(run, idx, e as unknown as React.MouseEvent)
                   }
                 }}
-                className={`group flex cursor-pointer items-center gap-2 px-2.5 py-1.5 transition-colors ${
+                className={`group grid cursor-pointer grid-cols-[14px_minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 px-2.5 py-1.5 ${
                   selected ? "bg-[var(--surface)]" : "hover:bg-[var(--surface-hover)]"
                 }`}
               >
+                {/* Row 1, Col 1: checkbox aligned squarely with run name */}
                 <span
-                  className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[2px] border"
+                  className="mt-[2px] flex h-3.5 w-3.5 items-center justify-center rounded-[2px] border"
                   style={{
                     borderColor: colorVar ? `var(${colorVar})` : "var(--border)",
                     background: colorVar ? `var(${colorVar})` : "transparent",
@@ -224,45 +226,51 @@ export function RunRail({
                   {selected && <Check size={10} weight="bold" color="#fff" />}
                 </span>
 
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="flex items-center gap-1.5 truncate font-medium text-[12px] text-[var(--ink)]">
-                      {run.status === "running" && (
-                        <span
-                          className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={{ background: "var(--status-running)" }}
-                        />
-                      )}
-                      {run.status === "failed" && (
-                        <span
-                          className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={{ background: "var(--status-crit)" }}
-                        />
-                      )}
-                      <span className="truncate">{run.name}</span>
+                {/* Row 1, Col 2: run name (+ honest status label only when running/failed) */}
+                <div className="flex min-w-0 items-baseline gap-1.5">
+                  <span className="truncate font-medium text-[12px] text-[var(--ink)]">{run.name}</span>
+                  {run.status === "running" && (
+                    <span className="shrink-0 font-mono-num text-[10px] font-semibold text-[var(--accent)]">
+                      live
                     </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onSelectIds([run.id])
-                      }}
-                      className="hidden shrink-0 rounded-[2px] px-1 text-[10px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] group-hover:inline-block"
-                      title="Solo this run"
-                    >
-                      only
-                    </button>
-                  </div>
-                  <div className="flex items-center justify-between font-mono-num text-[10px] text-[var(--ink-muted)]">
-                    <span className="truncate">{run.source}</span>
-                    <span>
-                      {run.last_step !== null && run.last_step !== undefined
-                        ? `${Math.round(run.last_step)}`
-                        : "—"}
-                      {run.updated_at ? ` · ${formatAge(run.updated_at)}` : ""}
+                  )}
+                  {run.status === "failed" && (
+                    <span className="shrink-0 font-mono-num text-[10px] font-semibold text-[var(--status-crit)]">
+                      err
                     </span>
-                  </div>
+                  )}
                 </div>
+
+                {/* Row 1, Col 3: right-aligned step count (or 'only' solo action on hover) */}
+                <div className="flex items-baseline justify-end font-mono-num text-[10px] text-[var(--ink-secondary)]">
+                  <span className="group-hover:hidden">
+                    {run.last_step !== null && run.last_step !== undefined ? Math.round(run.last_step) : "—"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onSelectIds([run.id])
+                    }}
+                    className="hidden rounded-[2px] bg-[var(--surface-hover)] px-1 text-[10px] text-[var(--ink)] group-hover:inline-block"
+                    title="Solo this run"
+                  >
+                    only
+                  </button>
+                </div>
+
+                {/* Row 2, Col 1: empty spacer keeping strict grid */}
+                <span />
+
+                {/* Row 2, Col 2: source aligned cleanly under run name */}
+                <span className="truncate font-mono-num text-[10px] text-[var(--ink-muted)]">
+                  {run.source}
+                </span>
+
+                {/* Row 2, Col 3: age aligned cleanly under step */}
+                <span className="text-right font-mono-num text-[10px] text-[var(--ink-muted)]">
+                  {run.updated_at ? formatAge(run.updated_at) : "—"}
+                </span>
               </div>
             )
           })
