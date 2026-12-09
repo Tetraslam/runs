@@ -78,7 +78,7 @@ export default Plugin.define({
     const activeRun = createMemo<RunRecord | null>(() => {
       const list = runs()
       if (list.length === 0) return null
-      const pinned = saved().pinnedRunId
+      const pinned = saved.pinnedRunId
       if (pinned) {
         const hit = list.find((r) => r.id === pinned)
         if (hit) return hit
@@ -96,7 +96,7 @@ export default Plugin.define({
       const r = activeRun()
       const names = metricNames()
       if (!r || names.length === 0) return null
-      const remembered = saved().metricByRun[r.id]
+      const remembered = saved.metricByRun[r.id]
       if (remembered && names.includes(remembered)) return remembered
       return names[0]
     })
@@ -123,7 +123,7 @@ export default Plugin.define({
         setDetail(null)
         return
       }
-      const mode = saved().mode
+      const mode = saved.mode
       const names = metricNames()
       const wanted =
         mode === "spark"
@@ -148,7 +148,7 @@ export default Plugin.define({
       // Re-fetch whenever active run, active metric, or spark mode changes
       activeRun()?.id
       activeMetric()
-      saved().mode
+      void saved.mode
       void refreshSeriesForActive()
     })
 
@@ -176,7 +176,7 @@ export default Plugin.define({
     }
 
     const cycleMode = () => {
-      const cur = CHART_MODES.indexOf(saved().mode)
+      const cur = CHART_MODES.indexOf(saved.mode)
       const next = CHART_MODES[(cur + 1) % CHART_MODES.length]
       setImageFailed(false)
       void updateSaved((draft) => {
@@ -193,7 +193,7 @@ export default Plugin.define({
     const togglePin = () => {
       const r = activeRun()
       if (!r) return
-      const currentlyPinned = saved().pinnedRunId === r.id
+      const currentlyPinned = saved.pinnedRunId === r.id
       void updateSaved((draft) => {
         draft.pinnedRunId = currentlyPinned ? null : r.id
       })
@@ -323,7 +323,7 @@ export default Plugin.define({
     const ChartCanvas = (props: { widthCols: number; heightRows: number; pxWidth: number; pxHeight: number }) => {
       const plugin = usePlugin()
       const effectiveMode = createMemo<ChartMode>(() => {
-        const m = saved().mode
+        const m = saved.mode
         if ((m === "pixel" || m === "blocks") && imageFailed()) return "braille"
         return m
       })
@@ -427,13 +427,13 @@ export default Plugin.define({
         <box flexDirection="column" marginTop={1} gap={0}>
           <box flexDirection="row" justifyContent="space-between">
             <text fg={plugin.theme.text.base} onMouseUp={toggleCollapse}>
-              <b>{saved().collapsed ? "▸" : "▼"} Runs</b>{" "}
+              <b>{saved.collapsed ? "▸" : "▼"} Runs</b>{" "}
               <span fg={statusColor()}>{online() ? (r() ? statusGlyph(r()!.status) : "○") : "×"}</span>
             </text>
-            <Show when={!saved().collapsed && online() && r()}>
+            <Show when={!saved.collapsed && online() && r()}>
               <box flexDirection="row" gap={1}>
                 <text fg={plugin.theme.text.muted} onMouseUp={cycleMode}>
-                  [{MODE_BADGE[saved().mode]}]
+                  [{MODE_BADGE[saved.mode]}]
                 </text>
                 <text fg={plugin.theme.text.muted} onMouseUp={() => context.ui.panel.open(PANEL_NAME)}>
                   ⤢
@@ -442,7 +442,7 @@ export default Plugin.define({
             </Show>
           </box>
 
-          <Show when={!saved().collapsed}>
+          <Show when={!saved.collapsed}>
             <Show
               when={online() && r()}
               fallback={
@@ -455,7 +455,7 @@ export default Plugin.define({
                 <box flexDirection="column" marginTop={0}>
                   <box flexDirection="row" justifyContent="space-between">
                     <text fg={plugin.theme.text.base} onMouseUp={() => void openRunPicker()}>
-                      {saved().pinnedRunId === run().id ? "📌 " : ""}
+                      {saved.pinnedRunId === run().id ? "* " : ""}
                       {run().name.slice(0, 22)}
                     </text>
                     <text fg={plugin.theme.text.muted}>
@@ -465,7 +465,7 @@ export default Plugin.define({
 
                   <ChartCanvas widthCols={34} heightRows={7} pxWidth={384} pxHeight={148} />
 
-                  <Show when={saved().mode !== "spark" && m()}>
+                  <Show when={saved.mode !== "spark" && m()}>
                     <box flexDirection="row" justifyContent="space-between">
                       <text fg={plugin.theme.text.muted} onMouseUp={() => cycleMetric(-1)}>
                         ◀
@@ -554,10 +554,10 @@ export default Plugin.define({
           <box flexDirection="row" justifyContent="space-between">
             <text fg={plugin.theme.text.base}>
               <b>runs</b> · {activeRun()?.id ?? "none"} [{activeRun()?.status ?? "-"}]
-              {saved().pinnedRunId === activeRun()?.id ? " (pinned)" : " (auto)"}
+              {saved.pinnedRunId === activeRun()?.id ? " (pinned)" : " (auto)"}
             </text>
             <text fg={plugin.theme.text.muted}>
-              mode:{saved().mode} · {activeRun()?.step_col ?? "step"} {activeRun()?.last_step ?? "-"}
+              mode:{saved.mode} · {activeRun()?.step_col ?? "step"} {activeRun()?.last_step ?? "-"}
             </text>
           </box>
 
@@ -578,7 +578,7 @@ export default Plugin.define({
                   {(run: any) => (
                     <box flexDirection="column">
                       <text fg={plugin.theme.text.muted}>
-                        <b>runs ({runs().length})</b> — ↑↓ switch · ←→ metric · m mode ({saved().mode}) · v video sheet · p pin · s sync · f full · esc close
+                        <b>runs ({runs().length})</b> — ↑↓ switch · ←→ metric · m mode ({saved.mode}) · v video sheet · p pin · s sync · f full · esc close
                       </text>
                       <For each={runs().slice(0, 8)}>
                         {(item) => (
