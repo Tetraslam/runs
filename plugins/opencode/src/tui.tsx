@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import {
   CHART_MODES,
   type ChartMode,
@@ -23,6 +23,7 @@ import {
 const PANEL_NAME = "runs.panel"
 
 type SavedState = {
+  sidebar: boolean
   collapsed: boolean
   mode: ChartMode
   pinnedRunId: string | null
@@ -58,12 +59,16 @@ export default Plugin.define({
 
     const [saved, updateSaved] = context.storage.store<SavedState>("runs-ui", {
       initial: {
+        sidebar: false,
         collapsed: false,
         mode: "pixel",
         pinnedRunId: null,
         metricByRun: {},
       },
     })
+
+    const [panelOpen, setPanelOpen] = createSignal(false)
+    const isVisible = () => Boolean(saved.sidebar) || panelOpen()
 
     const [online, setOnline] = createSignal(false)
     const [runs, setRuns] = createSignal<RunRecord[]>([])
@@ -145,7 +150,8 @@ export default Plugin.define({
     }
 
     createEffect(() => {
-      // Re-fetch whenever active run, active metric, or spark mode changes
+      // Only fetch series/render PNGs when sidebar charts are enabled or /runs panel is open.
+      if (!isVisible()) return
       activeRun()?.id
       activeMetric()
       void saved.mode
@@ -183,6 +189,20 @@ export default Plugin.define({
         draft.mode = next
       })
     }
+
+    const setSidebarEnabled = (enabled: boolean) => {
+      void updateSaved((draft) => {
+        draft.sidebar = enabled
+        if (enabled) draft.collapsed = false
+      })
+      if (enabled) void refreshRuns()
+      context.ui.toast.show({
+        message: enabled ? "Runs sidebar charts enabled" : "Runs sidebar charts hidden",
+        variant: "info",
+      } as any)
+    }
+
+    const toggleSidebar = () => setSidebarEnabled(!saved.sidebar)
 
     const toggleCollapse = () => {
       void updateSaved((draft) => {
@@ -272,6 +292,7 @@ export default Plugin.define({
             <text fg={context.theme.text.base}>  alt+shift+[ / alt+shift+]  prev / next run</text>
             <text fg={context.theme.text.base}>  alt+m                      cycle render mode (px / blk / brl / spk)</text>
             <text fg={context.theme.text.base}>  alt+r  or  /runs           open full Runs panel</text>
+            <text fg={context.theme.text.base}>  /runs on | off | sidebar   show / hide sidebar charts (off by default)</text>
             <text fg={context.theme.text.base}>  /runs pick | metric | sync | media | help</text>
           </box>
           <box flexDirection="column">
@@ -281,6 +302,7 @@ export default Plugin.define({
             <text fg={context.theme.text.base}>  ← / →                      prev / next metric</text>
             <text fg={context.theme.text.base}>  ↑ / ↓                      prev / next run</text>
             <text fg={context.theme.text.base}>  m                          cycle render mode</text>
+            <text fg={context.theme.text.base}>  b                          toggle sidebar charts on / off</text>
             <text fg={context.theme.text.base}>  v                          view video contact sheet</text>
             <text fg={context.theme.text.base}>  p                          pin / auto-follow run</text>
             <text fg={context.theme.text.base}>  s                          sync all runsd sources</text>
@@ -330,12 +352,12 @@ export default Plugin.define({
       (ev) => {
         if (ev.type === "source_synced" || ev.type === "run_updated") {
           void refreshRuns()
-          if (ev.type === "run_updated" && ev.run_id === activeRun()?.id) {
+          if (isVisible() && ev.type === "run_updated" && ev.run_id === activeRun()?.id) {
             void refreshSeriesForActive()
           }
         } else if (ev.type === "metrics_appended") {
           void refreshRuns()
-          if (ev.run_id === activeRun()?.id) {
+          if (isVisible() && ev.run_id === activeRun()?.id) {
             void refreshSeriesForActive()
           }
         } else if (ev.type === "alert_fired") {
@@ -476,26 +498,30 @@ export default Plugin.define({
       })
 
       return (
-        <box flexDirection="column" width="100%" marginTop={1} gap={0}>
-          {/* Section header matching ▼ MCP rhythm */}
-          <box flexDirection="row" justifyContent="space-between" width="100%">
-            <text fg={plugin.theme.text.base} onMouseUp={toggleCollapse}>
-              <b>{saved.collapsed ? "▸" : "▼"} Runs</b>
-            </text>
-            <Show when={!saved.collapsed && online() && r()}>
+        <Show when={Boolean(saved.sidebar)}>
+          <box flexDirection="column" width="100%" marginTop={1} gap={0}>
+            {/* Section header matching ▼ MCP rhythm */}
+            <box flexDirection="row" justifyContent="space-between" width="100%">
+              <text fg={plugin.theme.text.base} onMouseUp={toggleCollapse}>
+                <b>{saved.collapsed ? "▸" : "▼"} Runs</b>
+              </text>
               <box flexDirection="row" gap={1}>
-                <text fg={plugin.theme.text.muted} onMouseUp={cycleMode}>
-                  [{MODE_BADGE[saved.mode]}]
-                </text>
-                <text fg={plugin.theme.text.muted} onMouseUp={openHelp}>
-                  ?
-                </text>
-                <text fg={plugin.theme.text.muted} onMouseUp={() => context.ui.panel.open(PANEL_NAME)}>
-                  ⤢
+                <Show when={!saved.collapsed && online() && r()}>
+                  <text fg={plugin.theme.text.muted} onMouseUp={cycleMode}>
+                    [{MODE_BADGE[saved.mode]}]
+                  </text>
+                  <text fg={plugin.theme.text.muted} onMouseUp={openHelp}>
+                    ?
+                  </text>
+                  <text fg={plugin.theme.text.muted} onMouseUp={() => context.ui.panel.open(PANEL_NAME)}>
+                    ⤢
+                  </text>
+                </Show>
+                <text fg={plugin.theme.text.muted} onMouseUp={() => setSidebarEnabled(false)}>
+                  ×
                 </text>
               </box>
-            </Show>
-          </box>
+            </box>
 
           <Show when={!saved.collapsed}>
             <Show
@@ -574,13 +600,16 @@ export default Plugin.define({
               )}
             </Show>
           </Show>
-        </box>
+          </box>
+        </Show>
       )
     }
 
     // 2. Full interactive Session Panel (/runs or <leader>r): bare arrow keys work directly!
     const RunsPanel = (props: { panel: any }) => {
       const plugin = usePlugin()
+      setPanelOpen(true)
+      onCleanup(() => setPanelOpen(false))
 
       plugin.keymap.layer(() => ({
         mode: "global",
@@ -591,6 +620,7 @@ export default Plugin.define({
           { id: "runs.panel.run_prev", title: "Previous run", bind: "up", run: () => cycleRun(-1) },
           { id: "runs.panel.run_next", title: "Next run", bind: "down", run: () => cycleRun(1) },
           { id: "runs.panel.mode", title: "Cycle chart mode", bind: "m", run: cycleMode },
+          { id: "runs.panel.sidebar", title: "Toggle sidebar charts", bind: "b", run: toggleSidebar },
           { id: "runs.panel.pin", title: "Pin/unpin run", bind: "p", run: togglePin },
           { id: "runs.panel.media", title: "View video contact sheet", bind: "v", run: () => void openMediaSheet() },
           {
@@ -624,6 +654,7 @@ export default Plugin.define({
           "runs.panel.run_prev",
           "runs.panel.run_next",
           "runs.panel.mode",
+          "runs.panel.sidebar",
           "runs.panel.pin",
           "runs.panel.media",
           "runs.panel.sync",
@@ -666,7 +697,7 @@ export default Plugin.define({
                   {(run: any) => (
                     <box flexDirection="column">
                       <text fg={plugin.theme.text.muted}>
-                        <b>runs ({runs().length})</b> — ↑↓ switch · ←→ metric · m mode ({saved.mode}) · v video sheet · p pin · s sync · f full · esc close
+                        <b>runs ({runs().length})</b> — ↑↓ switch · ←→ metric · m mode ({saved.mode}) · b sidebar ({saved.sidebar ? "on" : "off"}) · v video sheet · p pin · s sync · f full · esc close
                       </text>
                       <For each={runs().slice(0, 8)}>
                         {(item) => (
@@ -730,6 +761,18 @@ export default Plugin.define({
           slash: { name: "runs", arguments: true },
           run: (arg?: string) => {
             const sub = (arg ?? "").trim().toLowerCase()
+            if (sub === "on" || sub === "show") {
+              setSidebarEnabled(true)
+              return
+            }
+            if (sub === "off" || sub === "hide") {
+              setSidebarEnabled(false)
+              return
+            }
+            if (sub === "sidebar" || sub === "toggle") {
+              toggleSidebar()
+              return
+            }
             if (sub === "help" || sub === "?") {
               openHelp()
               return
@@ -798,6 +841,13 @@ export default Plugin.define({
           bind: "alt+m",
           palette: true,
           run: cycleMode,
+        },
+        {
+          id: "runs.sidebar.toggle",
+          title: "Runs: toggle sidebar charts",
+          group: "Runs",
+          palette: true,
+          run: toggleSidebar,
         },
         {
           id: "runs.pick",
