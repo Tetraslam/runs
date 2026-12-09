@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import { writeFileSync } from "node:fs"
 import {
   defaultPalette,
   renderBrailleChart,
@@ -49,16 +48,53 @@ describe("chart renderers", () => {
     expect(sorted.indexOf("spread")).toBeLessThan(sorted.indexOf("per_second"))
   })
 
-  test("renders real runsd mini2-clean data to a verifiable PNG preview", async () => {
-    const client = new RunsClient("http://127.0.0.1:4730")
-    const runs = await client.listRuns(20)
-    expect(runs.length).toBeGreaterThan(0)
-    const target = runs.find((r) => r.name === "mini2-clean") ?? runs[0]
-    const series = await client.getSeries(target.id, ["hits_per_point"], 160)
-    const pts = toPoints(series.series.hits_per_point)
-    expect(pts.length).toBeGreaterThan(10)
-    const png = renderChartPng(pts, 480, 180, defaultPalette("#82aaff"), series.restarts)
-    writeFileSync("/tmp/opencode/runs-sidebar-preview.png", png)
-    expect(png.byteLength).toBeGreaterThan(800)
+  test("fetches runs + series via RunsClient and renders a valid PNG", async () => {
+    const mockSeries = Array.from({ length: 40 }, (_, i) => [i * 50, 1.0 + Math.sin(i * 0.2) + i * 0.08])
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname === "/api/runs") {
+          return Response.json([
+            {
+              id: "local/demo",
+              source: "local",
+              name: "demo",
+              relpath: "demo",
+              uri: "local://local/demo",
+              status: "running",
+              step_col: "update",
+              last_step: 2000,
+              row_count: 40,
+              restarts: [],
+              latest_metrics: {},
+            },
+          ])
+        }
+        if (url.pathname === "/api/runs/local%2Fdemo/series") {
+          return Response.json({
+            run_id: "local/demo",
+            step_col: "update",
+            total_rows: 40,
+            restarts: [],
+            series: { hits_per_point: mockSeries },
+          })
+        }
+        return new Response("not found", { status: 404 })
+      },
+    })
+    try {
+      const client = new RunsClient(`http://127.0.0.1:${server.port}`)
+      const runs = await client.listRuns(20)
+      expect(runs.length).toBe(1)
+      const series = await client.getSeries(runs[0].id, ["hits_per_point"], 160)
+      const pts = toPoints(series.series.hits_per_point)
+      expect(pts.length).toBe(40)
+      const png = renderChartPng(pts, 480, 180, defaultPalette("#82aaff"), series.restarts)
+      expect(Array.from(png.slice(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
+      expect(png.byteLength).toBeGreaterThan(800)
+    } finally {
+      server.stop(true)
+    }
   })
 })
