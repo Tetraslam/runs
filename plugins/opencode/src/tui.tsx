@@ -676,15 +676,17 @@ export default Plugin.define({
       ),
     } as any)
 
-    // Global conflict-free keymap (<leader> prefix + /runs slash command + Ctrl+P palette)
+    // Global conflict-free single-chord keymap (works directly from the composer, verified free in
+    // OpenCode V2, Ghostty, and Hyprland).
     context.keymap.layer(() => ({
       mode: "global",
+      priority: 50,
       commands: [
         {
           id: "runs.open",
-          title: "Open Runs panel",
+          title: "Runs: open panel",
           group: "Runs",
-          bind: "<leader>r",
+          bind: "alt+r",
           palette: true,
           slash: { name: "runs", arguments: true },
           run: (arg?: string) => {
@@ -718,7 +720,7 @@ export default Plugin.define({
           id: "runs.metric.prev",
           title: "Runs: previous metric",
           group: "Runs",
-          bind: "<leader>[",
+          bind: "alt+[",
           palette: true,
           run: () => cycleMetric(-1),
         },
@@ -726,7 +728,7 @@ export default Plugin.define({
           id: "runs.metric.next",
           title: "Runs: next metric",
           group: "Runs",
-          bind: "<leader>]",
+          bind: "alt+]",
           palette: true,
           run: () => cycleMetric(1),
         },
@@ -734,7 +736,7 @@ export default Plugin.define({
           id: "runs.run.prev",
           title: "Runs: previous run",
           group: "Runs",
-          bind: "<leader>{",
+          bind: ["alt+shift+[", "alt+{"],
           palette: true,
           run: () => cycleRun(-1),
         },
@@ -742,7 +744,7 @@ export default Plugin.define({
           id: "runs.run.next",
           title: "Runs: next run",
           group: "Runs",
-          bind: "<leader>}",
+          bind: ["alt+shift+]", "alt+}"],
           palette: true,
           run: () => cycleRun(1),
         },
@@ -750,7 +752,7 @@ export default Plugin.define({
           id: "runs.mode.cycle",
           title: "Runs: cycle chart render mode (pixel/blocks/braille/spark)",
           group: "Runs",
-          bind: "<leader>m",
+          bind: "alt+m",
           palette: true,
           run: cycleMode,
         },
