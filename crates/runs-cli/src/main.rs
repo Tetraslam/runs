@@ -86,6 +86,9 @@ enum Cmd {
         to: Option<f64>,
         #[arg(long)]
         spark: bool,
+        /// Read optional sys.jsonl hardware telemetry instead of metrics.jsonl
+        #[arg(long)]
+        sys: bool,
     },
     /// Compare config and metrics between two runs
     Diff {
@@ -425,9 +428,24 @@ async fn main() -> Result<()> {
             from,
             to,
             spark,
+            sys,
         } => {
             let payload: SeriesPayload = if cli.offline || is_local_dir(&run) {
-                let (detail, table) = load_local_run_dir(Path::new(&run), None)?;
+                let (run_id, table) = if sys {
+                    let t = runs_core::load_sys_metrics(Path::new(&run))?.unwrap_or_else(|| {
+                        runs_core::jsonl::MetricTable {
+                            step_col: "elapsed_s".into(),
+                            rows: vec![],
+                            restarts: vec![],
+                            raw_line_count: 0,
+                            summaries: BTreeMap::new(),
+                        }
+                    });
+                    (run.clone(), t)
+                } else {
+                    let (detail, table) = load_local_run_dir(Path::new(&run), None)?;
+                    (detail.run.id, table)
+                };
                 let wanted: Vec<String> = match &metrics {
                     Some(m) => m
                         .split(',')
@@ -447,7 +465,7 @@ async fn main() -> Result<()> {
                     );
                 }
                 SeriesPayload {
-                    run_id: detail.run.id,
+                    run_id,
                     step_col: table.step_col,
                     total_rows: table.rows.len(),
                     restarts: table.restarts,
@@ -464,10 +482,11 @@ async fn main() -> Result<()> {
                 if let Some(t) = to {
                     qs.push(format!("to={t}"));
                 }
+                let ep = if sys { "sys" } else { "series" };
                 let url = api_url(
                     &cli.daemon,
                     &format!(
-                        "/api/runs/{}/series?{}",
+                        "/api/runs/{}/{ep}?{}",
                         urlencoding::encode(&run),
                         qs.join("&")
                     ),

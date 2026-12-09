@@ -251,6 +251,8 @@ export const api = {
     if (metrics && metrics.length > 0) qs.set("metrics", metrics.join(","))
     return fetchJson(`/api/runs/${encodeURIComponent(id)}/series?${qs.toString()}`, SeriesPayloadSchema)
   },
+  getSys: (id: string, points = 300) =>
+    fetchJson(`/api/runs/${encodeURIComponent(id)}/sys?points=${points}`, SeriesPayloadSchema),
   diff: (runA: string, runB: string, step?: number | null) => {
     const qs = new URLSearchParams({ runs: `${runA},${runB}` })
     if (step !== null && step !== undefined && Number.isFinite(step)) qs.set("step", String(step))

@@ -36,7 +36,7 @@ export function ChartsView({
   zoomResetKey,
   onZoomReset,
 }: ChartsViewProps) {
-  const { runs, seriesCache, ensureSeries } = useRunsStore()
+  const { runs, seriesCache, sysCache, ensureSeries } = useRunsStore()
   const [showAllMetrics, setShowAllMetrics] = useState(false)
 
   useEffect(() => {
@@ -66,6 +66,35 @@ export function ChartsView({
     }
     return out
   }, [selectedPayloadsKey, selectedIds, runs])
+
+  const sysRef = useRef(sysCache)
+  sysRef.current = sysCache
+  const selectedSysKey = selectedIds.map((id) => `${id}:${sysCache[id]?.total_rows ?? -1}`).join("|")
+  const sysOverlayRuns = useMemo<OverlayRun[]>(() => {
+    void selectedSysKey
+    const out: OverlayRun[] = []
+    for (let idx = 0; idx < selectedIds.length; idx++) {
+      const id = selectedIds[idx]
+      const payload = sysRef.current[id]
+      const rec = runs.find((r) => r.id === id)
+      if (!rec || !payload || payload.total_rows === 0) continue
+      out.push({
+        id: rec.id,
+        name: rec.name,
+        colorVar: SERIES_VARS[idx % SERIES_VARS.length],
+        payload,
+      })
+    }
+    return out
+  }, [selectedSysKey, selectedIds, runs])
+
+  const sysMetrics = useMemo(() => {
+    const s = new Set<string>()
+    for (const r of sysOverlayRuns) {
+      for (const k of Object.keys(r.payload?.series ?? {})) s.add(k)
+    }
+    return Array.from(s).sort()
+  }, [sysOverlayRuns])
 
   const allMetrics = useMemo(() => {
     const names = new Set<string>()
@@ -274,6 +303,32 @@ export function ChartsView({
                   more)
                 </button>
               </div>
+            )}
+
+            {sysMetrics.length > 0 && (
+              <section className="mt-6">
+                <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  system telemetry (sys.jsonl · elapsed seconds)
+                </h2>
+                <div
+                  className={`grid gap-3 ${
+                    cols === 3 ? "grid-cols-1 lg:grid-cols-2 xl:grid-cols-3" : "grid-cols-1 lg:grid-cols-2"
+                  }`}
+                >
+                  {sysMetrics.map((m) => (
+                    <MetricPlot
+                      key={`sys:${m}`}
+                      metric={m}
+                      runs={sysOverlayRuns}
+                      ema={0}
+                      logScale={false}
+                      dark={dark}
+                      height={150}
+                      zoomResetKey={zoomResetKey}
+                    />
+                  ))}
+                </div>
+              </section>
             )}
           </>
         )}

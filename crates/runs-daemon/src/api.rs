@@ -33,6 +33,7 @@ pub fn build_router_with_ui(state: Arc<DaemonState>, serve_ui: bool) -> Router {
         .route("/api/runs", get(list_runs))
         .route("/api/runs/{id}", get(get_run))
         .route("/api/runs/{id}/series", get(get_series))
+        .route("/api/runs/{id}/sys", get(get_sys_series))
         .route("/api/runs/{id}/artifacts/{*path}", get(get_artifact))
         .route("/api/runs/{id}/logs", get(get_logs))
         .route("/api/runs/{id}/stop", post(stop_run))
@@ -244,6 +245,55 @@ async fn get_series(
         series.insert(m, pairs);
     }
 
+    Json(SeriesPayload {
+        run_id: resolved,
+        step_col: table.step_col,
+        total_rows: table.rows.len(),
+        restarts: table.restarts,
+        series,
+    })
+    .into_response()
+}
+
+async fn get_sys_series(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+    Query(q): Query<SeriesQuery>,
+) -> Response {
+    let decoded = decode_id(&id);
+    let resolved = {
+        let store = state.store.lock().unwrap();
+        match store.resolve_run_id(&decoded) {
+            Ok(r) => r,
+            Err(e) => return api_err(StatusCode::NOT_FOUND, format!("{e}")),
+        }
+    };
+    let cache_dir = state.run_cache_dir(&resolved);
+    let table = match runs_core::load_sys_metrics(&cache_dir) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return Json(SeriesPayload {
+                run_id: resolved,
+                step_col: "elapsed_s".into(),
+                total_rows: 0,
+                restarts: vec![],
+                series: BTreeMap::new(),
+            })
+            .into_response();
+        }
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let max_points = q.points.unwrap_or(200).clamp(10, 5000);
+    let mut series = BTreeMap::new();
+    for m in table.metric_names() {
+        let pts = table.series(&m, q.from, q.to);
+        let down = lttb(&pts, max_points);
+        let pairs: Vec<[Option<f64>; 2]> = down
+            .into_iter()
+            .map(|p| [Some(p.step), encode_opt_f64(p.value)])
+            .collect();
+        series.insert(m, pairs);
+    }
     Json(SeriesPayload {
         run_id: resolved,
         step_col: table.step_col,

@@ -283,6 +283,43 @@ async fn ingest_discovered_run(
         }
     }
 
+    // 2b. Sync optional sys.jsonl hardware telemetry incrementally.
+    if let Some(sfile) = dr.files.iter().find(|f| f.relpath == "sys.jsonl") {
+        let sys_cache = cache_dir.join("sys.jsonl");
+        let sync_st = {
+            let store = state.store.lock().unwrap();
+            store.get_sync_state(&run_id, "sys.jsonl")?
+        };
+        let local_offset = sync_st.as_ref().map(|s| s.local_offset).unwrap_or(0);
+        let needs_fetch = !sys_cache.exists()
+            || sync_st
+                .as_ref()
+                .map(|s| s.remote_size != sfile.size || s.remote_mtime != sfile.mtime)
+                .unwrap_or(true);
+        if needs_fetch
+            && let Ok(chunk) = reg
+                .source
+                .read_range(&dr.relpath, "sys.jsonl", local_offset)
+                .await
+        {
+            if chunk.truncated || !sys_cache.exists() {
+                let _ = tokio::fs::write(&sys_cache, &chunk.data).await;
+            } else if !chunk.data.is_empty() {
+                let _ = append_bytes(&sys_cache, &chunk.data);
+            }
+            let store = state.store.lock().unwrap();
+            let _ = store.set_sync_state(
+                &run_id,
+                "sys.jsonl",
+                &SyncState {
+                    remote_size: sfile.size,
+                    remote_mtime: sfile.mtime,
+                    local_offset: chunk.new_offset,
+                },
+            );
+        }
+    }
+
     // 3. Recompute summaries if metrics changed or run is new.
     let table = if metrics_changed || prev_run.is_none() {
         Some(runs_core::load_cached_metrics(

@@ -140,6 +140,19 @@ pub fn detect_local_status(dir: &Path) -> RunStatus {
     RunStatus::Stopped
 }
 
+/// Load optional `sys.jsonl` hardware telemetry (indexed by `elapsed_s`).
+pub fn load_sys_metrics(dir: &Path) -> Result<Option<MetricTable>> {
+    let path = dir.join("sys.jsonl");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let table = parse_jsonl_file(&path, Some("elapsed_s"))?;
+    if table.rows.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(table))
+}
+
 /// Load metrics for a run from either its cached `metrics.jsonl` (preferred while live) or `metrics.parquet`.
 pub fn load_cached_metrics(
     run_cache_dir: &Path,

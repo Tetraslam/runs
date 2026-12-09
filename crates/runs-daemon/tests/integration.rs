@@ -73,6 +73,14 @@ async fn end_to_end_local_sync_watchers_sinks_diff_sql_compact_and_plugin() {
         r#"{"status": "running"}"#,
     )
     .unwrap();
+    std::fs::write(
+        runs_root.join("exp-a/sys.jsonl"),
+        concat!(
+            "{\"elapsed_s\": 1.0, \"gpu_util\": 88.0, \"gpu_mem_mb\": 14200, \"gpu_temp_c\": 64}\n",
+            "{\"elapsed_s\": 5.0, \"gpu_util\": 96.0, \"gpu_mem_mb\": 14350, \"gpu_temp_c\": 69}\n",
+        ),
+    )
+    .unwrap();
 
     // Write exp-b with different config and metrics.
     std::fs::write(
@@ -220,6 +228,18 @@ print(json.dumps({"id": req["id"], "result": res}))
     assert_eq!(detail.run.row_count, 3);
     assert_eq!(detail.run.restarts.len(), 1);
     assert!((detail.run.latest_metrics["loss"].last_val - 0.3).abs() < 1e-6);
+
+    // 2b. Verify sys.jsonl hardware telemetry endpoint
+    let sys_series: SeriesPayload = client
+        .get(format!("{base}/api/runs/exp-a/sys?points=50"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sys_series.step_col, "elapsed_s");
+    assert_eq!(sys_series.series["gpu_util"].len(), 2);
 
     // 3. Verify plugin source synced + logs work
     let plugin_series: SeriesPayload = client

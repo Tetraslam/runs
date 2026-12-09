@@ -18,6 +18,7 @@ interface RunsStore {
   syncing: boolean
   lastSyncedAt: string | null
   seriesCache: Record<string, SeriesPayload>
+  sysCache: Record<string, SeriesPayload>
   detailCache: Record<string, RunDetail>
   ensureSeries: (id: string) => void
   ensureDetail: (id: string) => void
@@ -36,6 +37,7 @@ export function RunsProvider({ children }: { children: React.ReactNode }) {
   const [syncing, setSyncing] = useState(false)
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null)
   const [seriesCache, setSeriesCache] = useState<Record<string, SeriesPayload>>({})
+  const [sysCache, setSysCache] = useState<Record<string, SeriesPayload>>({})
   const [detailCache, setDetailCache] = useState<Record<string, RunDetail>>({})
 
   const inflightSeries = useRef(new Set<string>())
@@ -58,8 +60,14 @@ export function RunsProvider({ children }: { children: React.ReactNode }) {
     if (!force && inflightSeries.current.has(id)) return
     inflightSeries.current.add(id)
     try {
-      const payload = await api.getSeries(id, undefined, 450)
+      const [payload, sys] = await Promise.all([
+        api.getSeries(id, undefined, 450),
+        api.getSys(id, 300).catch(() => null),
+      ])
       setSeriesCache((prev) => ({ ...prev, [id]: payload }))
+      if (sys && sys.total_rows > 0) {
+        setSysCache((prev) => ({ ...prev, [id]: sys }))
+      }
     } catch {
       // ignore transient error
     } finally {
@@ -174,6 +182,7 @@ export function RunsProvider({ children }: { children: React.ReactNode }) {
         syncing,
         lastSyncedAt,
         seriesCache,
+        sysCache,
         detailCache,
         ensureSeries,
         ensureDetail,
