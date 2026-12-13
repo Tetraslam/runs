@@ -6,6 +6,7 @@ pub mod media;
 pub mod model;
 pub mod parquet_io;
 pub mod store;
+pub mod trend;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
