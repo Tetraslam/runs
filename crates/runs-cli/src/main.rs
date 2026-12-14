@@ -11,6 +11,10 @@ use runs_core::model::{
     SourceHealth, SqlResult, SseEvent, encode_opt_f64, safe_run_dir_name,
 };
 use runs_core::parquet_io::write_metrics_parquet;
+use runs_core::trend::{
+    Goal, TIME_COLUMNS, Target, TrendOptions, TrendReport, analyze, fmt_duration, fmt_steps,
+    parse_goal,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -89,6 +93,24 @@ enum Cmd {
         /// Read optional sys.jsonl hardware telemetry instead of metrics.jsonl
         #[arg(long)]
         sys: bool,
+    },
+    /// Recent trend per metric (improving / plateau / worsening / diverged), noise, best, and ETAs
+    Trend {
+        run: String,
+        /// Comma-separated metric names (defaults to all)
+        metrics: Option<String>,
+        /// Fraction of the run's step span used for the recent-trend fit
+        #[arg(long, default_value_t = 0.25)]
+        window: f64,
+        /// Target level to forecast, e.g. -t 'loss<0.1' -t 'reward>=200' (repeatable)
+        #[arg(short = 't', long = "target")]
+        targets: Vec<String>,
+        /// Override the inferred goal direction, e.g. --goal kl=min (repeatable)
+        #[arg(long = "goal")]
+        goals: Vec<String>,
+        /// Step budget for progress/ETA (otherwise read from config: total_steps, max_steps, ...)
+        #[arg(long)]
+        total: Option<f64>,
     },
     /// Compare config and metrics between two runs
     Diff {
@@ -544,6 +566,72 @@ async fn main() -> Result<()> {
             }
         }
 
+        Cmd::Trend {
+            run,
+            metrics,
+            window,
+            targets,
+            goals,
+            total,
+        } => {
+            if !(window > 0.0 && window <= 1.0) {
+                bail!("--window must be in (0, 1]");
+            }
+            let mut opts = TrendOptions {
+                window_frac: window,
+                total_steps: total,
+                ..Default::default()
+            };
+            for t in &targets {
+                opts.targets.push(Target::parse(t)?);
+            }
+            for g in &goals {
+                let (m, goal) = parse_goal(g)?;
+                opts.goals.insert(m, goal);
+            }
+            let wanted: Option<Vec<String>> = metrics.as_ref().map(|m| {
+                m.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            });
+            // Wall-clock columns are always loaded so throughput and time ETAs work under a filter.
+            let fetch: Option<Vec<String>> = wanted.as_ref().map(|w| {
+                let mut v = w.clone();
+                for t in TIME_COLUMNS {
+                    if !v.iter().any(|x| x == t) {
+                        v.push((*t).to_string());
+                    }
+                }
+                v
+            });
+
+            let (detail, step_col, series) = if cli.offline || is_local_dir(&run) {
+                let (detail, table) = load_local_run_dir(Path::new(&run), None)?;
+                let names = fetch.unwrap_or_else(|| table.metric_names());
+                let series: BTreeMap<String, Vec<MetricPoint>> = names
+                    .into_iter()
+                    .map(|m| {
+                        let s = table.series(&m, None, None);
+                        (m, s)
+                    })
+                    .collect();
+                (detail, table.step_col, series)
+            } else {
+                fetch_trend_series(&client, &cli.daemon, &run, fetch.as_deref(), window).await?
+            };
+
+            let mut report = analyze(&detail.run.id, &step_col, &series, &detail.config, &opts);
+            if let Some(w) = &wanted {
+                report.metrics.retain(|m| w.contains(&m.metric));
+            }
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_trend(&report, detail.run.status.as_str(), &opts);
+            }
+        }
+
         Cmd::Diff { run_a, run_b, step } => {
             let report: DiffReport =
                 if cli.offline || (is_local_dir(&run_a) && is_local_dir(&run_b)) {
@@ -902,6 +990,202 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn decode_pairs(pairs: &[[Option<f64>; 2]]) -> Vec<MetricPoint> {
+    pairs
+        .iter()
+        .filter_map(|p| {
+            Some(MetricPoint {
+                step: p[0]?,
+                value: p[1].unwrap_or(f64::NAN),
+            })
+        })
+        .collect()
+}
+
+/// Fetch series for trend analysis from runsd. The series endpoint caps at 5000 LTTB points, which
+/// is exact for most runs; for longer runs the recent window is refetched at full resolution so the
+/// slope/noise fit never runs on downsampled extremes.
+async fn fetch_trend_series(
+    client: &reqwest::Client,
+    daemon: &str,
+    run: &str,
+    metrics: Option<&[String]>,
+    window: f64,
+) -> Result<(RunDetail, String, BTreeMap<String, Vec<MetricPoint>>)> {
+    const MAX_POINTS: usize = 5000;
+    let enc = urlencoding::encode(run);
+    let detail: RunDetail = get_json(client, &api_url(daemon, &format!("/api/runs/{enc}"))).await?;
+    let mfilter = metrics
+        .map(|m| format!("&metrics={}", urlencoding::encode(&m.join(","))))
+        .unwrap_or_default();
+    let url = api_url(
+        daemon,
+        &format!("/api/runs/{enc}/series?points={MAX_POINTS}{mfilter}"),
+    );
+    let payload: SeriesPayload = get_json(client, &url).await?;
+    let mut series: BTreeMap<String, Vec<MetricPoint>> = payload
+        .series
+        .iter()
+        .map(|(k, v)| (k.clone(), decode_pairs(v)))
+        .collect();
+
+    if payload.total_rows > MAX_POINTS {
+        let first = series
+            .values()
+            .filter_map(|s| s.first().map(|p| p.step))
+            .fold(f64::INFINITY, f64::min);
+        let last = series
+            .values()
+            .filter_map(|s| s.last().map(|p| p.step))
+            .fold(f64::NEG_INFINITY, f64::max);
+        if first.is_finite() && last > first {
+            let cut = last - (last - first) * window;
+            let url = api_url(
+                daemon,
+                &format!("/api/runs/{enc}/series?points={MAX_POINTS}&from={cut}{mfilter}"),
+            );
+            let recent: SeriesPayload = get_json(client, &url).await?;
+            for (k, v) in &recent.series {
+                let exact = decode_pairs(v);
+                let s = series.entry(k.clone()).or_default();
+                s.retain(|p| p.step < cut);
+                s.extend(exact);
+            }
+        }
+    }
+    Ok((detail, payload.step_col, series))
+}
+
+/// Short human number: 4 significant-ish digits, scientific for very small/large magnitudes.
+fn fmt_num(v: f64) -> String {
+    if !v.is_finite() {
+        return format!("{v}");
+    }
+    let a = v.abs();
+    if a != 0.0 && !(1e-3..1e5).contains(&a) {
+        format!("{v:.3e}")
+    } else {
+        format!("{v:.4}")
+    }
+}
+
+fn print_trend(report: &TrendReport, status: &str, opts: &TrendOptions) {
+    let mut head = format!("{} [{status}]", report.run_id);
+    if let Some(ls) = report.last_step {
+        head.push_str(&format!("  {}={}", report.step_col, fmt_steps(ls)));
+    }
+    if let Some(p) = &report.progress {
+        head.push_str(&format!(
+            "/{} ({:.0}%, {})",
+            fmt_steps(p.total_steps),
+            p.frac * 100.0,
+            p.source
+        ));
+    }
+    if let Some(t) = &report.throughput {
+        head.push_str(&format!("  {:.3} {}/s", t.steps_per_sec, report.step_col));
+        if let Some(e) = t.elapsed_secs {
+            head.push_str(&format!("  elapsed {}", fmt_duration(e)));
+        }
+    }
+    if let Some(eta) = report.progress.as_ref().and_then(|p| p.eta_secs) {
+        head.push_str(&format!("  eta {}", fmt_duration(eta)));
+    }
+    println!("{head}");
+    if report.metrics.is_empty() {
+        println!("no metrics");
+        return;
+    }
+    println!(
+        "trend over the last {:.0}% of {}s (linear fit; eta = extrapolation)",
+        report.window_frac * 100.0,
+        report.step_col
+    );
+    let w = report
+        .metrics
+        .iter()
+        .map(|m| m.metric.chars().count())
+        .max()
+        .unwrap_or(6)
+        .clamp(6, 24);
+    for m in &report.metrics {
+        let mut line = format!(
+            "  {:<w$} {:<sw$} {:>10}  {:<11}",
+            truncate(&m.metric, w),
+            m.spark,
+            fmt_num(m.last),
+            m.state.as_str(),
+            sw = opts.spark_width,
+        );
+        if let Some(c) = m.window_change {
+            line.push_str(&format!(" Δ{}", fmt_num(c)));
+            if let Some(pct) = m.window_change_pct {
+                line.push_str(&format!(" ({pct:+.1}%)"));
+            }
+        }
+        if let Some(n) = m.noise {
+            line.push_str(&format!("  ±{}", fmt_num(n)));
+        }
+        if let (Some(b), Some(bs)) = (m.best, m.best_step) {
+            line.push_str(&format!("  best {}@{}", fmt_num(b), fmt_steps(bs)));
+        }
+        if m.nan_count > 0 {
+            line.push_str(&format!("  nan×{}", m.nan_count));
+        }
+        if let Some(t) = &m.target {
+            let op = match t.goal {
+                Goal::Min => "<=",
+                Goal::Max => ">=",
+            };
+            let what = if t.reached {
+                match t.first_reached_step {
+                    Some(s) => format!("reached (first @{})", fmt_steps(s)),
+                    None => "reached".into(),
+                }
+            } else if let Some(n) = t.eta_steps {
+                let mut s = format!("~{} {}s", fmt_steps(n), report.step_col);
+                if let Some(secs) = t.eta_secs {
+                    s.push_str(&format!(" (~{})", fmt_duration(secs)));
+                }
+                s
+            } else {
+                "not on track".into()
+            };
+            line.push_str(&format!("  [{op}{}: {what}]", t.value));
+        }
+        println!("{}", line.trim_end());
+    }
+    let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for m in &report.metrics {
+        groups
+            .entry(m.state.as_str())
+            .or_default()
+            .push(m.metric.as_str());
+    }
+    let order = [
+        "diverged",
+        "worsening",
+        "plateau",
+        "improving",
+        "rising",
+        "falling",
+        "insufficient",
+    ];
+    let parts: Vec<String> = order
+        .iter()
+        .filter_map(|k| {
+            groups.get(k).map(|v| {
+                if v.len() <= 4 {
+                    format!("{k}: {}", v.join(", "))
+                } else {
+                    format!("{k}: {} metrics", v.len())
+                }
+            })
+        })
+        .collect();
+    println!("summary: {}", parts.join(" | "));
 }
 
 fn scan_local_dir_runs(dir: &Path) -> Result<Vec<RunRecord>> {

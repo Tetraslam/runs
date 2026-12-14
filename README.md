@@ -60,6 +60,7 @@ runs tui        # or `runs ui`
 runs ls --status running                        # list runs (`runs --json ...` for scripts/agents)
 runs show ./path/to/run                         # metrics, config, artifacts (works offline too)
 runs series run-a loss,reward --spark           # terminal sparklines (`--sys` for sys.jsonl GPU)
+runs trend run-a -t 'loss<0.1'                  # improving/plateau/worsening per metric + ETAs
 runs diff run-a:4800 run-b                      # config diff + step-matched metric deltas
 runs media run-a rollout.mp4 --sheet            # cached ffmpeg contact sheet PNG
 runs sql "SELECT id, last_step FROM runs LIMIT 10"

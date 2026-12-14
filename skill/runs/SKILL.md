@@ -26,6 +26,12 @@ runs show <run-id-or-local-dir>
 runs series <run-id> loss,reward --points 80 --spark
 runs series <run-id> --sys --spark
 
+# Is it still learning? Per-metric state (improving / plateau / worsening / diverged / rising / falling)
+# from a linear fit over the last 25% of steps, with noise, best value, steps/s, progress vs the config's
+# step budget (total_steps, max_steps, ...), and extrapolated ETAs to target levels.
+runs trend <run-id> -t 'loss<0.1' -t 'reward>=200'
+runs trend <run-id> loss,kl --window 0.1 --goal kl=min --total 50000
+
 # Compare config differences and metric deltas between two runs (optional :step pin)
 runs diff <run-a> <run-b>
 runs diff mini2-league:4800 mini2-clean
@@ -52,6 +58,7 @@ runs ui
 ## Agent workflows
 
 - **Diagnose a training run**: start with `runs show <id>` and `runs series <id> --spark` (plus `--sys` if checking GPU utilization or memory).
+- **Decide whether to keep a run going**: `runs trend <id>` ends with a one-line `summary:` grouping metrics by state; a plateaued eval metric or a `worsening`/`diverged` loss is the signal to stop or intervene. Add `-t 'metric<level>'` for an ETA.
 - **Inspect rollout videos without playing them**: run `runs media <id> <file.mp4> --sheet` to get a cached PNG contact sheet path, then read the PNG image directly.
 - **Compare two experiments**: use `runs diff <run-a> <run-b>` to see every config key that changed alongside metric deltas at matching steps.
 - **Watch for regressions**: configure built-in (`nan`, `stalled`, `finished`, `crashed`) or custom executable script watchers in `~/.config/runs/config.toml` that emit to `eventsd`, `ntfy`, or webhooks.
