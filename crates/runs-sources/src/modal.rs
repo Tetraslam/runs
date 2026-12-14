@@ -5,7 +5,7 @@ use chrono::NaiveDateTime;
 use runs_core::model::RunStatus;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
@@ -16,6 +16,7 @@ pub struct ModalSource {
     volume: String,
     prefix: String,
     app: Option<String>,
+    modal_bin: PathBuf,
     /// Cache directory listings keyed by (created_modified, size) from top-level ls so steady-state
     /// polling only makes 1 `modal volume ls` call instead of N+1.
     dir_cache: Mutex<DirCacheMap>,
@@ -51,6 +52,7 @@ impl ModalSource {
             volume,
             prefix: prefix.trim_matches('/').to_string(),
             app,
+            modal_bin: resolve_modal_bin(),
             dir_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -58,13 +60,16 @@ impl ModalSource {
     async fn volume_ls(&self, path: &str) -> Result<Vec<ModalVolEntry>> {
         let mut backoff_ms = 1500u64;
         for attempt in 0..4 {
-            let mut cmd = Command::new("modal");
+            let mut cmd = Command::new(&self.modal_bin);
             cmd.args(["volume", "ls", &self.volume]);
             if !path.is_empty() {
                 cmd.arg(path);
             }
             cmd.arg("--json");
-            let out = cmd.output().await.context("running `modal volume ls`")?;
+            let out = cmd
+                .output()
+                .await
+                .with_context(|| format!("running `{} volume ls`", self.modal_bin.display()))?;
             if out.status.success() {
                 let entries: Vec<ModalVolEntry> = serde_json::from_slice(&out.stdout)
                     .context("parsing `modal volume ls --json`")?;
@@ -83,7 +88,7 @@ impl ModalSource {
 
     async fn active_app(&self) -> Option<(String, String)> {
         let wanted = self.app.as_deref()?;
-        let out = Command::new("modal")
+        let out = Command::new(&self.modal_bin)
             .args(["app", "list", "--json"])
             .output()
             .await
@@ -300,12 +305,12 @@ impl Source for ModalSource {
             tokio::fs::create_dir_all(parent).await?;
         }
         let remote = self.remote_path(run_relpath, file_relpath);
-        let out = Command::new("modal")
+        let out = Command::new(&self.modal_bin)
             .args(["volume", "get", "--force", &self.volume, &remote])
             .arg(dest)
             .output()
             .await
-            .context("running `modal volume get`")?;
+            .with_context(|| format!("running `{} volume get`", self.modal_bin.display()))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             bail!("modal volume get {} failed: {}", remote, err.trim());
@@ -319,7 +324,7 @@ impl Source for ModalSource {
         };
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(12),
-            Command::new("modal")
+            Command::new(&self.modal_bin)
                 .args(["app", "logs", &app_id])
                 .output(),
         )
@@ -340,7 +345,7 @@ impl Source for ModalSource {
         let Some((app_id, _)) = self.active_app().await else {
             bail!("no active modal app for source '{}'", self.name);
         };
-        let status = Command::new("modal")
+        let status = Command::new(&self.modal_bin)
             .args(["app", "stop", &app_id])
             .status()
             .await?;
@@ -349,6 +354,54 @@ impl Source for ModalSource {
         }
         Ok(())
     }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn resolve_modal_bin() -> PathBuf {
+    let path_env = std::env::var_os("PATH");
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    resolve_modal_bin_in(path_env.as_deref(), home.as_deref())
+}
+
+fn resolve_modal_bin_in(path_env: Option<&std::ffi::OsStr>, home: Option<&Path>) -> PathBuf {
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            let candidate = dir.join("modal");
+            if is_executable_file(&candidate) {
+                return candidate;
+            }
+        }
+    }
+    let mut fallbacks = Vec::new();
+    if let Some(h) = home {
+        fallbacks.push(h.join(".local/bin/modal"));
+        fallbacks.push(h.join(".local/share/uv/tools/modal/bin/modal"));
+    }
+    fallbacks.push(PathBuf::from("/opt/homebrew/bin/modal"));
+    fallbacks.push(PathBuf::from("/usr/local/bin/modal"));
+    for candidate in fallbacks {
+        if is_executable_file(&candidate) {
+            return candidate;
+        }
+    }
+    PathBuf::from("modal")
 }
 
 fn parse_human_size(s: &str) -> u64 {
@@ -384,5 +437,23 @@ mod tests {
         assert_eq!(parse_human_size("1.0 KiB"), 1024);
         assert!(parse_human_size("1.4 MiB") > 1_400_000);
         assert!(parse_modal_time("2026-12-08 17:37 PST").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_modal_from_local_bin_when_absent_from_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let empty_path_dir = tmp.path().join("sysbin");
+        let local_bin = tmp.path().join(".local/bin");
+        std::fs::create_dir_all(&empty_path_dir).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let modal_path = local_bin.join("modal");
+        std::fs::write(&modal_path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&modal_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let resolved = resolve_modal_bin_in(Some(empty_path_dir.as_os_str()), Some(tmp.path()));
+        assert_eq!(resolved, modal_path);
     }
 }

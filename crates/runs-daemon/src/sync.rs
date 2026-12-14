@@ -17,6 +17,77 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+const MAX_FAILURE_BACKOFF_SECS: u64 = 1800;
+
+fn failure_backoff(base_poll: Duration, consecutive_failures: u32) -> Duration {
+    if consecutive_failures == 0 {
+        return base_poll;
+    }
+    let base_secs = base_poll.as_secs().max(1);
+    let cap_secs = MAX_FAILURE_BACKOFF_SECS.max(base_secs);
+    let mult = 2u64.saturating_pow(consecutive_failures.min(10));
+    Duration::from_secs(base_secs.saturating_mul(mult).min(cap_secs))
+}
+
+fn should_warn_failure(consecutive_failures: u32, error_changed: bool) -> bool {
+    consecutive_failures <= 3 || error_changed || consecutive_failures.is_multiple_of(10)
+}
+
+fn opt_f64_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// True when any persisted `runs` column (excluding `last_sync_at`) differs from `prev`,
+/// respecting `Store::upsert_run`'s `COALESCE` semantics for optional columns.
+fn run_metadata_changed(prev: &RunRecord, next: &RunRecord) -> bool {
+    let eff_external_url = next.external_url.as_ref().or(prev.external_url.as_ref());
+    let eff_last_step = next.last_step.or(prev.last_step);
+    let eff_started_at = next.started_at.or(prev.started_at);
+    let eff_updated_at = next.updated_at.or(prev.updated_at);
+
+    prev.source != next.source
+        || prev.name != next.name
+        || prev.relpath != next.relpath
+        || prev.uri != next.uri
+        || prev.status != next.status
+        || eff_external_url != prev.external_url.as_ref()
+        || prev.step_col != next.step_col
+        || !opt_f64_eq(eff_last_step, prev.last_step)
+        || prev.row_count != next.row_count
+        || prev.restarts != next.restarts
+        || eff_started_at != prev.started_at
+        || eff_updated_at != prev.updated_at
+        || prev.last_error != next.last_error
+        || prev.last_sync_at.is_none()
+}
+
+fn artifact_key(a: &ArtifactRecord) -> (&str, &'static str, u64, Option<i64>, Option<i64>) {
+    (
+        a.relpath.as_str(),
+        a.kind.as_str(),
+        a.size,
+        a.mtime,
+        a.inferred_step,
+    )
+}
+
+/// True when discovered artifact metadata differs from what is already stored (ignoring local
+/// daemon-managed `cached_path`).
+fn artifacts_changed(existing: &[ArtifactRecord], incoming: &[ArtifactRecord]) -> bool {
+    if existing.len() != incoming.len() {
+        return true;
+    }
+    let mut a: Vec<_> = existing.iter().map(artifact_key).collect();
+    let mut b: Vec<_> = incoming.iter().map(artifact_key).collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    a != b
+}
+
 pub fn spawn_sync_loops(state: Arc<DaemonState>) {
     for reg in state.sources.values().cloned() {
         let st = state.clone();
@@ -50,11 +121,13 @@ async fn source_loop(state: Arc<DaemonState>, reg: Arc<RegisteredSource>) {
     });
 
     let mut consecutive_failures: u32 = 0;
+    let mut last_error: Option<String> = None;
 
     loop {
         match sync_one_source(&state, &reg).await {
             Ok(count) => {
                 consecutive_failures = 0;
+                last_error = None;
                 let mut h = reg.health.write().await;
                 h.ok = true;
                 h.run_count = count;
@@ -70,11 +143,28 @@ async fn source_loop(state: Arc<DaemonState>, reg: Arc<RegisteredSource>) {
             }
             Err(e) => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
-                tracing::warn!(source = reg.config.name(), failures = consecutive_failures, error = %e, "source sync failed");
+                let err_chain = format!("{e:#}");
+                let error_changed = last_error.as_deref() != Some(err_chain.as_str());
+                last_error = Some(err_chain.clone());
+                if should_warn_failure(consecutive_failures, error_changed) {
+                    tracing::warn!(
+                        source = reg.config.name(),
+                        failures = consecutive_failures,
+                        error = %err_chain,
+                        "source sync failed"
+                    );
+                } else {
+                    tracing::debug!(
+                        source = reg.config.name(),
+                        failures = consecutive_failures,
+                        error = %err_chain,
+                        "source sync still failing"
+                    );
+                }
                 let mut h = reg.health.write().await;
                 h.ok = false;
                 h.consecutive_failures = consecutive_failures;
-                h.last_error = Some(format!("{e:#}"));
+                h.last_error = Some(err_chain);
                 drop(h);
                 state.emit(SseEvent::SourceSynced {
                     source: reg.config.name().to_string(),
@@ -84,13 +174,8 @@ async fn source_loop(state: Arc<DaemonState>, reg: Arc<RegisteredSource>) {
             }
         }
 
-        // Circuit breaker exponential backoff on failure, capped at 300 s.
-        let wait = if consecutive_failures == 0 {
-            base_poll
-        } else {
-            let mult = 2u64.saturating_pow(consecutive_failures.min(5));
-            Duration::from_secs((base_poll.as_secs().saturating_mul(mult)).min(300))
-        };
+        // Circuit breaker exponential backoff on failure, capped at 30 minutes.
+        let wait = failure_backoff(base_poll, consecutive_failures);
 
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
@@ -359,7 +444,7 @@ async fn ingest_discovered_run(
         ("step".to_string(), None, 0, vec![], None)
     };
 
-    let record = RunRecord {
+    let mut record = RunRecord {
         id: run_id.clone(),
         source: source_name.to_string(),
         name: dr.name.clone(),
@@ -391,13 +476,26 @@ async fn ingest_discovered_run(
         })
         .collect();
 
+    let run_changed = prev_run
+        .as_ref()
+        .is_none_or(|prev| metrics_changed || run_metadata_changed(prev, &record));
+    if !run_changed && let Some(prev) = &prev_run {
+        record.last_sync_at = prev.last_sync_at;
+    }
+
     {
         let store = state.store.lock().unwrap();
-        store.upsert_run(&record)?;
+        if run_changed {
+            store.upsert_run(&record)?;
+        }
         if let Some(sums) = summaries {
             store.replace_latest_metrics(&run_id, sums)?;
         }
-        store.replace_artifacts(&run_id, &artifacts)?;
+        let need_artifacts =
+            prev_run.is_none() || artifacts_changed(&store.load_artifacts(&run_id)?, &artifacts);
+        if need_artifacts {
+            store.replace_artifacts(&run_id, &artifacts)?;
+        }
         if prev_run.is_none() {
             store.rebuild_fts_for_run(&run_id)?;
         }
@@ -462,4 +560,84 @@ fn append_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
         .open(path)?;
     f.write_all(bytes)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_backoff_grows_exponentially_to_cap() {
+        let base = Duration::from_secs(60);
+        assert_eq!(failure_backoff(base, 0), Duration::from_secs(60));
+        assert_eq!(failure_backoff(base, 1), Duration::from_secs(120));
+        assert_eq!(failure_backoff(base, 2), Duration::from_secs(240));
+        assert_eq!(failure_backoff(base, 3), Duration::from_secs(480));
+        assert_eq!(failure_backoff(base, 4), Duration::from_secs(960));
+        assert_eq!(failure_backoff(base, 5), Duration::from_secs(1800));
+        assert_eq!(failure_backoff(base, 50), Duration::from_secs(1800));
+        // Never polls faster than base_poll even if base_poll exceeds the default cap.
+        assert_eq!(
+            failure_backoff(Duration::from_secs(3600), 1),
+            Duration::from_secs(3600)
+        );
+    }
+
+    #[test]
+    fn failure_warning_rate_limits_identical_repeats() {
+        assert!(should_warn_failure(1, true));
+        assert!(should_warn_failure(2, false));
+        assert!(should_warn_failure(3, false));
+        assert!(!should_warn_failure(4, false));
+        assert!(should_warn_failure(4, true));
+        assert!(!should_warn_failure(9, false));
+        assert!(should_warn_failure(10, false));
+        assert!(!should_warn_failure(11, false));
+        assert!(should_warn_failure(20, false));
+    }
+
+    #[test]
+    fn artifacts_changed_ignores_order_and_cached_path() {
+        let existing = vec![
+            ArtifactRecord {
+                relpath: "b.pt".into(),
+                kind: ArtifactKind::Checkpoint,
+                size: 100,
+                mtime: Some(10),
+                inferred_step: Some(10),
+                cached_path: Some("/tmp/cached/b.pt".into()),
+            },
+            ArtifactRecord {
+                relpath: "a.json".into(),
+                kind: ArtifactKind::Config,
+                size: 20,
+                mtime: Some(5),
+                inferred_step: None,
+                cached_path: None,
+            },
+        ];
+        let incoming_same = vec![
+            ArtifactRecord {
+                relpath: "a.json".into(),
+                kind: ArtifactKind::Config,
+                size: 20,
+                mtime: Some(5),
+                inferred_step: None,
+                cached_path: None,
+            },
+            ArtifactRecord {
+                relpath: "b.pt".into(),
+                kind: ArtifactKind::Checkpoint,
+                size: 100,
+                mtime: Some(10),
+                inferred_step: Some(10),
+                cached_path: None,
+            },
+        ];
+        assert!(!artifacts_changed(&existing, &incoming_same));
+
+        let mut incoming_diff = incoming_same;
+        incoming_diff[1].size = 200;
+        assert!(artifacts_changed(&existing, &incoming_diff));
+    }
 }
