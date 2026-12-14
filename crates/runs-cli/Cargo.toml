@@ -15,11 +15,16 @@ tui = ["dep:runs-tui"]
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
 runs-core = { path = "../runs-core" }
 runs-tui = { path = "../runs-tui", optional = true }
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 urlencoding.workspace = true

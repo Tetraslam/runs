@@ -17,6 +17,8 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
             os: macos-15
     runs-on: ${{ matrix.os }}
@@ -53,3 +55,23 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: runs-*.tar.gz
+
+  # Hash the tarballs as actually published, so `runs update` can verify them.
+  checksums:
+    name: SHA256SUMS
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hash published tarballs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --pattern 'runs-*.tar.gz' --dir dist
+          cd dist && sha256sum runs-*.tar.gz > ../SHA256SUMS
+          cat ../SHA256SUMS
+
+      - name: Upload SHA256SUMS
+        uses: softprops/action-gh-release@v2
+        with:
+          files: SHA256SUMS
