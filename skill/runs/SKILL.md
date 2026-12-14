@@ -53,6 +53,10 @@ runs alerts --ack <alert-id>
 runs compact <run-id>
 runs tui
 runs ui
+
+# Update runs + runsd from GitHub releases (checksum-verified, atomic, restarts runsd)
+runs update --check
+runs update                      # --version v0.2.0 to pin, --no-restart to leave runsd alone
 ```
 
 ## Agent workflows

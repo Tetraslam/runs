@@ -37,7 +37,7 @@ One local daemon (`runsd` on `127.0.0.1:4730`) drives everything:
 
 ## Install
 
-Prebuilt binaries for macOS (Apple Silicon) and Linux (`x86_64`). Using `curl` avoids macOS Gatekeeper quarantine (`ffmpeg` optional, for video & contact sheets):
+Prebuilt binaries for macOS (Apple Silicon) and Linux (`x86_64`, `aarch64`). Using `curl` avoids macOS Gatekeeper quarantine (`ffmpeg` optional, for video & contact sheets):
 
 ```sh
 # macOS (Apple Silicon)
@@ -47,7 +47,14 @@ mkdir -p ~/.local/bin && install -m 755 runs-v0.1.0-aarch64-apple-darwin/runs ru
 # Linux (x86_64)
 curl -fsSL https://github.com/Tetraslam/runs/releases/download/v0.1.0/runs-v0.1.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
 mkdir -p ~/.local/bin && install -m 755 runs-v0.1.0-x86_64-unknown-linux-gnu/runs runs-v0.1.0-x86_64-unknown-linux-gnu/runsd ~/.local/bin/
+
+# Linux (aarch64; published from the release after v0.1.0)
+TAG=$(curl -fsSL https://api.github.com/repos/Tetraslam/runs/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+curl -fsSL "https://github.com/Tetraslam/runs/releases/download/$TAG/runs-$TAG-aarch64-unknown-linux-gnu.tar.gz" | tar -xz
+mkdir -p ~/.local/bin && install -m 755 "runs-$TAG-aarch64-unknown-linux-gnu/runs" "runs-$TAG-aarch64-unknown-linux-gnu/runsd" ~/.local/bin/
 ```
+
+Update in place with `runs update` (`--check` to only look). It verifies the release's `SHA256SUMS`, swaps `runs` and `runsd` atomically (keeping `*.old` backups, rolling back on failure), and restarts a systemd or launchd `runsd` that runs the replaced binary.
 
 ```sh
 runs init && runsd &

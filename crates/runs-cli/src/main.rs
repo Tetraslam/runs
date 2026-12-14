@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod update;
+
 #[derive(Parser)]
 #[command(
     name = "runs",
@@ -162,6 +164,24 @@ enum Cmd {
         #[arg(long)]
         ack: Option<i64>,
     },
+    /// Update runs and runsd to the latest GitHub release (verified, atomic, restarts runsd)
+    Update {
+        /// Only report whether an update is available
+        #[arg(long)]
+        check: bool,
+        /// Install a specific release tag instead of the latest (e.g. v0.2.0); allows downgrades
+        #[arg(long, value_name = "TAG")]
+        version: Option<String>,
+        /// Do not restart a running runsd after installing
+        #[arg(long)]
+        no_restart: bool,
+        /// Install even if the release publishes no SHA-256 checksum (older releases)
+        #[arg(long)]
+        allow_unverified: bool,
+        /// Reinstall even if already on that version
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn is_local_dir(s: &str) -> bool {
@@ -235,6 +255,25 @@ async fn main() -> Result<()> {
         .build()?;
 
     match cli.cmd {
+        Cmd::Update {
+            check,
+            version,
+            no_restart,
+            allow_unverified,
+            force,
+        } => {
+            update::run(update::Opts {
+                check,
+                version,
+                no_restart,
+                allow_unverified,
+                force,
+                json: cli.json,
+                daemon: cli.daemon,
+            })
+            .await?;
+        }
+
         Cmd::Init { force } => {
             let path = default_config_path();
             if path.exists() && !force {
