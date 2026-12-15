@@ -48,6 +48,10 @@ impl Store {
         &self.path
     }
 
+    pub fn total_changes(&self) -> u64 {
+        self.conn.total_changes()
+    }
+
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(
             r#"

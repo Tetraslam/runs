@@ -369,3 +369,84 @@ print(json.dumps({"id": req["id"], "result": res}))
         .unwrap();
     assert_eq!(ack["ok"], true);
 }
+
+#[tokio::test]
+async fn idle_resync_writes_zero_sqlite_rows_until_run_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runs_root = tmp.path().join("runs");
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(runs_root.join("exp-static")).unwrap();
+
+    std::fs::write(runs_root.join("exp-static/config.json"), r#"{"lr": 0.001}"#).unwrap();
+    std::fs::write(
+        runs_root.join("exp-static/metrics.jsonl"),
+        "{\"step\": 1, \"loss\": 0.5}\n{\"step\": 2, \"loss\": 0.4}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        runs_root.join("exp-static/meta.json"),
+        r#"{"status": "stopped"}"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig {
+        daemon: DaemonConfig {
+            bind: "127.0.0.1:0".into(),
+            data_dir: Some(data_dir.to_string_lossy().into_owned()),
+            default_poll_secs: 60,
+            auto_compact: true,
+        },
+        sources: vec![SourceConfig::Local {
+            name: "local-test".into(),
+            path: runs_root.to_string_lossy().into_owned(),
+            max_depth: 2,
+            step_col: None,
+            poll_secs: Some(15),
+        }],
+        builtin_watchers: BuiltinWatcherConfig::default(),
+        watchers: vec![],
+        sinks: vec![],
+    };
+
+    let state = DaemonState::new(cfg).unwrap();
+
+    // First sync ingests the run, config, metrics, and artifacts.
+    assert_eq!(sync::sync_all(&state).await.unwrap(), 1);
+    let changes_after_first = state.store.lock().unwrap().total_changes();
+    assert!(changes_after_first > 0);
+
+    // Repeated syncs of unchanged runs must perform zero SQLite writes.
+    assert_eq!(sync::sync_all(&state).await.unwrap(), 1);
+    assert_eq!(sync::sync_all(&state).await.unwrap(), 1);
+    let changes_after_idle = state.store.lock().unwrap().total_changes();
+    assert_eq!(
+        changes_after_idle, changes_after_first,
+        "idle re-sync should not write any SQLite rows"
+    );
+
+    // Adding a new artifact triggers an artifact update without touching untouched fields.
+    std::fs::write(runs_root.join("exp-static/policy-200.pt"), b"weights").unwrap();
+    assert_eq!(sync::sync_all(&state).await.unwrap(), 1);
+    let changes_after_artifact = state.store.lock().unwrap().total_changes();
+    assert!(changes_after_artifact > changes_after_idle);
+    let detail = state
+        .store
+        .lock()
+        .unwrap()
+        .get_run_detail("local-test/exp-static")
+        .unwrap()
+        .unwrap();
+    assert!(
+        detail
+            .artifacts
+            .iter()
+            .any(|a| a.relpath == "policy-200.pt")
+    );
+
+    // Subsequent idle sync after artifact addition is quiet again.
+    assert_eq!(sync::sync_all(&state).await.unwrap(), 1);
+    assert_eq!(
+        state.store.lock().unwrap().total_changes(),
+        changes_after_artifact
+    );
+}
